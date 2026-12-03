@@ -5,6 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
+const version = JSON.parse(fs.readFileSync(path.join(here, '..', 'package.json'), 'utf8')).version
 const community = process.argv[2] ?? path.join(process.env.APPDATA, 'Microsoft Flight Simulator 2024', 'Packages', 'Community')
 if (!fs.existsSync(community)) {
   console.log('Community folder not found: ' + community)
@@ -35,7 +36,7 @@ const manifest = {
   title: 'Evaporate EFB App',
   manufacturer: '',
   creator: 'Evaporate',
-  package_version: '0.1.0',
+  package_version: version,
   minimum_game_version: '1.0.0',
   release_notes: { neutral: { LastUpdate: '', OlderHistory: '' } },
   total_package_size: String(total + 1000).padStart(20, '0')

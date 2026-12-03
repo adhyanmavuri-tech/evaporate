@@ -382,7 +382,7 @@
     get compatibleAircraftModels() { return undefined; }
     getIsSearchable() { return true; }
     getIsFavoritable() { return true; }
-    getVersion() { return '0.4.0'; }
+    getVersion() { return '1.0.0'; }
     render() { return FSComponent.buildComponent(View, { bus: this.bus }); }
   }
 

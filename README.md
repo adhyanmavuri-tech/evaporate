@@ -6,7 +6,7 @@ Keeps the airport ground in Microsoft Flight Simulator 2024 as wet as the real w
 
 - **How it works, and the risk.** Evaporate changes three numbers in the running sim's memory (how wet the ground is, and how fast rain wets it and it dries), at places found by examining the sim's memory and program. Microsoft's Services Agreement, which the sim's terms include, does not allow reverse engineering its software, and says breaking its terms can lead to action against your Microsoft account. A post in the official forum's announcements also advises against tools that rewrite the sim's memory. **Use it at your own risk.**
 - It works only with sim version **1.9.24.0**. After a sim update it changes nothing until it has been updated.
-- It is an early version, tried on one PC (Steam) over several flights, the longest over ten hours.
+- It is a first release, tried on one PC (Steam) over several flights, the longest over ten hours.
 - **Known limit:** some aircraft may keep spraying from the wet ground after the engines are shut down. Evaporate cannot switch that off.
 - **Known limit:** after heavy rain, big puddles stay in the low spots of a real airport for days, long after the pavement itself has dried. The sim has one wetness number for the whole airport, so it cannot show dry pavement with a few big puddles: while big puddles stand, the whole ground looks damp, and no standing puddles show. How damp is a first guess (the tablet's Big puddles option changes it).
 

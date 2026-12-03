@@ -1,7 +1,7 @@
 {
   "name": "evaporate",
   "productName": "Evaporate",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Keeps airport ground in Microsoft Flight Simulator 2024 as wet as the real weather of the past days says: a calculator that works offline, and the mod that sets it in the sim.",
   "type": "module",
