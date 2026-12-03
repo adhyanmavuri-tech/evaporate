@@ -1,0 +1,279 @@
+/**
+ * The ground model: how wet an airport's ground is, from the rain that fell and the weather since.
+ *
+ * Rain fills two buckets: a thin water film (about 0.3 mm) and puddle pockets (about 1.5 mm). Rain wets dry patches
+ * of ground (1 - exp(-rain / 0.3 mm)). The weather then dries both buckets (Penman-Monteith with surface
+ * resistance 0, and the pavement's heat storage), and the share of the ground that is still wet fades as
+ * exp(-drying / 0.5 mm), a long tail because the ground is uneven.
+ *
+ * A third bucket is optional (off unless `deepMm` is set): the big puddles in the low spots. It takes only the rain that
+ * is left over once the film and the pockets are full, and it is a lot deeper, so after a downpour it outlasts the pockets
+ * by days, as the big puddles on a real airport do. It dries by the same weather.
+ *
+ * The replay walks the hourly weather in small steps up to the time asked for. How long ago the rain stopped is never
+ * typed in: it is simply the hours of replay after the last wet hour.
+ *
+ * Every number here is an estimate. None has been checked against photographs of a real airport.
+ */
+
+import type { GroundSample, GroundState, HourRecord } from './types.ts'
+import { HOUR_MS, MINUTE_MS } from './time.ts'
+import {
+  type FixedHeat,
+  type Weather,
+  penmanMonteithMmH,
+  pressureKpaAt,
+  psychrometric,
+  slabStep
+} from './physics.ts'
+
+export interface Surface {
+  name: string
+  /** How much sunshine the pavement reflects. Dark asphalt about 0.1, light concrete about 0.3. */
+  albedo: number
+  /** Heat the top of the pavement can hold, J per m2 per K (heat-memory model only). */
+  slabCapacityJPerM2K: number
+}
+
+export const ASPHALT: Surface = { name: 'asphalt', albedo: 0.1, slabCapacityJPerM2K: 150_000 }
+export const CONCRETE: Surface = { name: 'concrete', albedo: 0.3, slabCapacityJPerM2K: 200_000 }
+export const SURFACES: Record<string, Surface> = { asphalt: ASPHALT, concrete: CONCRETE }
+
+/** How the pavement's heat is treated. The first three are the variants compared on the real KSFO week; the last is the heat memory. */
+export type HeatModel = ({ kind: 'storage' } & FixedHeat) | { kind: 'memory' }
+
+export const HEAT_MODELS: Record<'storage' | 'none' | 'boost' | 'memory', HeatModel> = {
+  /** A: the pavement soaks up 40 percent of the sun by day and gives back half of the night loss. */
+  storage: { kind: 'storage', storageDay: 0.4, storageNight: 0.5, boost: 0 },
+  /** B: no heat storage, the water gets all the sun. */
+  none: { kind: 'storage', storageDay: 0, storageNight: 0, boost: 0 },
+  /** C: A plus the hotter-pavement boost, up to 28 percent more drying in strong sun. */
+  boost: { kind: 'storage', storageDay: 0.4, storageNight: 0.5, boost: 0.28 },
+  /** The pavement keeps its own temperature from hour to hour. */
+  memory: { kind: 'memory' }
+}
+
+export interface GroundParams {
+  /** Depth of the thin film, mm. */
+  filmMm: number
+  /** Depth the puddle pockets can hold, mm. */
+  puddleMm: number
+  /**
+   * Depth the big puddles in the ground's low spots can hold, mm; 0 means there are none (the default). They fill from
+   * the rain left over once the film and the pockets are full, and dry by the same weather as everything else.
+   */
+  deepMm: number
+  /**
+   * The most water the big puddles lose in an hour, mm. A thin film on hot pavement can dry at several mm an hour, but deep
+   * water stays cooler and dries like an open pan of water (about 1 mm an hour at the very most). Infinity means no limit.
+   */
+  deepMaxMmH: number
+  /** Rain that wets about two thirds of the dry patches, mm. */
+  patchMm: number
+  /** Mean depth of the ground's low spots, mm: sets how long the wet share lingers. */
+  pocketDepthMm: number
+  surface: Surface
+  heat: HeatModel
+  /** Multiplies the drying rate (1.3 and 0.7 were the sensitivity runs). */
+  dryingScale: number
+  /** Replay step in minutes. 60 reproduces the first throwaway script exactly. */
+  stepMinutes: number
+  /** Psychrometric constant override, kPa per K. When null it comes from the elevation. */
+  gamma: number | null
+  elevationM: number
+}
+
+export const DEFAULT_PARAMS: GroundParams = {
+  filmMm: 0.3,
+  puddleMm: 1.5,
+  deepMm: 0,
+  deepMaxMmH: Infinity,
+  patchMm: 0.3,
+  pocketDepthMm: 0.5,
+  surface: ASPHALT,
+  heat: HEAT_MODELS.storage,
+  dryingScale: 1,
+  stepMinutes: 10,
+  gamma: null,
+  elevationM: 0
+}
+
+export const DRY_GROUND: GroundState = { wet: 0, filmMm: 0, puddleMm: 0 }
+
+/**
+ * What the running mod uses on top of the defaults: the pavement keeps its own heat, the puddle pockets take 3.7 mm (they
+ * look full after about 4 mm of rain), and the low spots hold up to 15 mm of big puddles (about 0.6 in, the rim depth of
+ * the sags and blocked drains of a real airport). The 15 mm is an estimate, fitted by eye to one photograph: LAX in the
+ * afternoon after a day of sun that followed a long storm, with long puddles still standing.
+ */
+export const MOD_MODEL: Partial<GroundParams> = { heat: HEAT_MODELS.memory, puddleMm: 3.7, deepMm: 15, deepMaxMmH: 1 }
+
+/**
+ * Rain falls on the ground: it wets dry patches, fills the film first, and what is left over fills the puddle pockets.
+ * Once the pockets are full the rest runs into the big puddles (when the model has them); anything past that is lost.
+ */
+export function rainStep(s: GroundState, rainMm: number, p: GroundParams): GroundState {
+  if (!(rainMm > 0)) return s
+  let film = s.filmMm + rainMm
+  let puddle = s.puddleMm
+  let spill = 0
+  if (film > p.filmMm) {
+    const fill = puddle + (film - p.filmMm)
+    puddle = Math.min(p.puddleMm, fill)
+    spill = fill - puddle
+    film = p.filmMm
+  }
+  const next: GroundState = { wet: 1 - (1 - s.wet) * Math.exp(-rainMm / p.patchMm), filmMm: film, puddleMm: puddle }
+  if (p.deepMm > 0) next.deepMm = Math.min(p.deepMm, (s.deepMm ?? 0) + spill)
+  return next
+}
+
+/**
+ * The weather dries the ground by `evapMm` of water over `hours`. The film and the pockets lose that depth, and the wet
+ * share fades with it. The big puddles lose it too, but never faster than `deepMaxMmH` (pass the length of the step for
+ * that limit to apply).
+ */
+export function dryStep(s: GroundState, evapMm: number, p: GroundParams, hours = 0): GroundState {
+  if (!(evapMm > 0)) return s
+  const next: GroundState = {
+    wet: s.wet * Math.exp(-evapMm / p.pocketDepthMm),
+    filmMm: Math.max(0, s.filmMm - evapMm),
+    puddleMm: Math.max(0, s.puddleMm - evapMm)
+  }
+  if (s.deepMm !== undefined) next.deepMm = Math.max(0, s.deepMm - (hours > 0 ? Math.min(evapMm, p.deepMaxMmH * hours) : evapMm))
+  return next
+}
+
+/** The ground over time, as the replay saw it. */
+export interface Trajectory {
+  params: GroundParams
+  /** After each step, oldest first. The first sample is the dry start. */
+  samples: GroundSample[]
+  /** The ground at any moment between the start and the end (steps are joined with straight lines). */
+  at(ms: number): GroundSample
+}
+
+function makeSample(t: number, s: GroundState, p: GroundParams, extra: Partial<GroundSample>): GroundSample {
+  return {
+    t,
+    wet: s.wet,
+    filmMm: s.filmMm,
+    puddleMm: s.puddleMm,
+    puddle: p.puddleMm > 0 ? s.puddleMm / p.puddleMm : 0,
+    ...(p.deepMm > 0 ? { deepMm: s.deepMm ?? 0, deep: (s.deepMm ?? 0) / p.deepMm } : {}),
+    evapMmH: 0,
+    rainMmH: 0,
+    frozen: false,
+    pavementC: null,
+    ...extra
+  }
+}
+
+function makeTrajectory(samples: GroundSample[], params: GroundParams): Trajectory {
+  const at = (ms: number): GroundSample => {
+    const first = samples[0]!
+    const last = samples[samples.length - 1]!
+    if (ms <= first.t) return first
+    if (ms >= last.t) return last
+    let lo = 0
+    let hi = samples.length - 1
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1
+      if (samples[mid]!.t <= ms) lo = mid
+      else hi = mid
+    }
+    const a = samples[lo]!
+    const b = samples[hi]!
+    const f = (ms - a.t) / (b.t - a.t)
+    const mix = (x: number, y: number): number => x + (y - x) * f
+    return {
+      ...b,
+      t: ms,
+      wet: mix(a.wet, b.wet),
+      filmMm: mix(a.filmMm, b.filmMm),
+      puddleMm: mix(a.puddleMm, b.puddleMm),
+      puddle: mix(a.puddle, b.puddle),
+      ...(b.deep !== undefined ? { deepMm: mix(a.deepMm ?? 0, b.deepMm ?? 0), deep: mix(a.deep ?? 0, b.deep) } : {})
+    }
+  }
+  return { params, samples, at }
+}
+
+/**
+ * Replays the hourly weather from `fromMs` (the ground starts dry) to `toMs`.
+ * `hours` must be in time order. Rain is spread evenly over its hour; the drying uses the hour's weather.
+ */
+export function replay(hours: readonly HourRecord[], fromMs: number, toMs: number, override: Partial<GroundParams> = {}): Trajectory {
+  const p: GroundParams = { ...DEFAULT_PARAMS, ...override }
+  const gamma = p.gamma ?? psychrometric(pressureKpaAt(p.elevationM))
+  const stepMs = Math.max(1, p.stepMinutes) * MINUTE_MS
+  let state: GroundState = DRY_GROUND
+  let pavementC: number | null = null
+  const samples: GroundSample[] = [makeSample(fromMs, state, p, {})]
+  for (const h of hours) {
+    const a = Math.max(h.end - HOUR_MS, fromMs)
+    const b = Math.min(h.end, toMs)
+    if (b <= a) continue
+    const w: Weather = { tempC: h.tempC, dewC: h.dewC, windMs: h.windMs, solarWm2: h.solarWm2, cloud: h.cloud }
+    const frozen = h.tempC <= 0
+    let t0 = a
+    while (t0 < b - 1) {
+      const t1 = Math.min(b, t0 + stepMs)
+      const dtH = (t1 - t0) / HOUR_MS
+      state = rainStep(state, h.rainMm * dtH, p)
+      let evap: number
+      if (p.heat.kind === 'memory') {
+        const r = slabStep(pavementC ?? w.tempC, w, state.wet, dtH * 3600, p.surface.albedo, p.surface.slabCapacityJPerM2K, gamma)
+        pavementC = r.tsC
+        evap = r.evapMmH
+      } else {
+        evap = penmanMonteithMmH(w, p.surface.albedo, p.heat, gamma)
+      }
+      evap *= p.dryingScale
+      state = dryStep(state, evap * dtH, p, dtH)
+      samples.push(makeSample(t1, state, p, { evapMmH: evap, rainMmH: h.rainMm, frozen, pavementC }))
+      t0 = t1
+    }
+  }
+  return makeTrajectory(samples, p)
+}
+
+/** The ground at one moment: replays from the first hour to `atMs`. */
+export function groundAt(hours: readonly HourRecord[], atMs: number, override: Partial<GroundParams> = {}): GroundSample {
+  const from = hours.length > 0 ? hours[0]!.end - HOUR_MS : atMs
+  return replay(hours, from, atMs, override).at(atMs)
+}
+
+/** The last hour with measurable rain (0.25 mm, about 0.01 in) that ended by `upToMs`. */
+export function lastMeasurableRain(hours: readonly HourRecord[], upToMs: number, thresholdMm = 0.25): { endMs: number; mm: number } | null {
+  let found: { endMs: number; mm: number } | null = null
+  for (const h of hours) {
+    if (h.end > upToMs + 1) break
+    if (h.rainMm >= thresholdMm) found = { endMs: h.end, mm: h.rainMm }
+  }
+  return found
+}
+
+/** The first moment after `afterMs` when the ground is almost dry: under `wetBelow` wet and `puddleBelow` of the puddles (the big ones too). */
+export function firstDryAfter(traj: Trajectory, afterMs: number, wetBelow = 0.1, puddleBelow = 0.05): number | null {
+  for (const s of traj.samples) {
+    if (s.t > afterMs && s.wet < wetBelow && s.puddle < puddleBelow && (s.deep ?? 0) < puddleBelow) return s.t
+  }
+  return null
+}
+
+/** A word for the look of the ground. */
+export type Look = 'dry' | 'damp' | 'wet' | 'puddles left' | 'wet with puddles'
+
+/** Big puddles holding less than this share of their depth are too small to count: the ground reads dry again. */
+export const BIG_PUDDLE_MIN = 0.1
+
+export function lookOf(s: Pick<GroundSample, 'wet' | 'puddle' | 'deep'>): Look {
+  const big = (s.deep ?? 0) >= BIG_PUDDLE_MIN
+  if (s.wet < 0.05 && s.puddle < 0.05 && !big) return 'dry'
+  const puddles = s.puddle >= 0.1 || big
+  const wet = s.wet >= 0.5
+  if (puddles && wet) return 'wet with puddles'
+  if (puddles) return 'puddles left'
+  return wet ? 'wet' : 'damp'
+}

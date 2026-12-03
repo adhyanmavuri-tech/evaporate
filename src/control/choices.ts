@@ -1,0 +1,91 @@
+/**
+ * What the pilot can choose in the tablet app. Only the values and the words: the mod, the tablet and the tests all use
+ * the same ones. No sim, no network.
+ */
+
+/** How the whole ground looks while big puddles stand in the low spots (the sim has one wetness number for the airport). */
+export type PuddleLook = 'off' | 'damp' | 'wet'
+/** How fast the weather dries the ground: about half, as the weather says, about double. */
+export type DryingSpeed = 'slower' | 'normal' | 'faster'
+/** A look the whole ground can be held at, whatever the weather says. */
+export type HeldLook = 'dry' | 'damp' | 'wet' | 'soaked'
+export type GroundLook = 'auto' | HeldLook
+
+export interface Choices {
+  /** The clock the ground dries by after it is set from real life: the time passing in the sim, or the real time. */
+  drying: 'sim' | 'real'
+  puddles: PuddleLook
+  speed: DryingSpeed
+  /** Off: nothing is changed and the sim has its own ground back. */
+  power: 'on' | 'off'
+  /** Auto follows the weather; the others hold the whole ground at that look. */
+  look: GroundLook
+}
+
+/** Every value each choice knows. */
+export const CHOICE_VALUES: { [K in keyof Choices]: readonly Choices[K][] } = {
+  drying: ['sim', 'real'],
+  puddles: ['off', 'damp', 'wet'],
+  speed: ['slower', 'normal', 'faster'],
+  power: ['on', 'off'],
+  look: ['auto', 'dry', 'damp', 'wet', 'soaked']
+}
+
+export const DEFAULT_CHOICES: Choices = { drying: 'sim', puddles: 'damp', speed: 'normal', power: 'on', look: 'auto' }
+
+/** What each speed does to the weather's drying. */
+export const SPEED_FACTOR: Record<DryingSpeed, number> = { slower: 0.5, normal: 1, faster: 2 }
+
+/** The ground model's two drying numbers for a speed: the weather's drying times the factor, and the big puddles' limit with it. */
+export const speedParams = (speed: DryingSpeed, deepMaxMmH = 1): { dryingScale: number; deepMaxMmH: number } => ({
+  dryingScale: SPEED_FACTOR[speed],
+  deepMaxMmH: deepMaxMmH * SPEED_FACTOR[speed]
+})
+
+/**
+ * The choices kept in settings.json between starts, with the name each has there. The others last until the sim closes:
+ * a forgotten pause or held look must not spoil the next flight.
+ */
+export const KEPT: Partial<Record<keyof Choices, string>> = { drying: 'dryingClock', puddles: 'puddleLook', speed: 'dryingSpeed' }
+
+/** A choice by name and value, or null when it is not one the mod knows. */
+export function parseChoice(name: string, value: string): { name: keyof Choices; value: string } | null {
+  if (!Object.hasOwn(CHOICE_VALUES, name)) return null
+  const allowed: readonly string[] = CHOICE_VALUES[name as keyof Choices]
+  return allowed.includes(value) ? { name: name as keyof Choices, value } : null
+}
+
+/** The choices kept in settings.json. Anything missing, or not a value the choice knows, stays at its default (sim time drying, damp, normal). */
+export function choicesFromSettings(settings: Record<string, unknown>): Choices {
+  const choices: Choices = { ...DEFAULT_CHOICES }
+  for (const [name, key] of Object.entries(KEPT) as [keyof Choices, string][]) {
+    const value = settings[key]
+    if (typeof value === 'string' && parseChoice(name, value)) (choices as unknown as Record<string, string>)[name] = value
+  }
+  return choices
+}
+
+/** The names of the choices in plain words, for the log. */
+export const CHOICE_LABEL: Record<keyof Choices, string> = {
+  drying: 'the drying clock',
+  puddles: 'the big-puddle look',
+  speed: 'the drying speed',
+  power: 'Evaporate',
+  look: 'the ground look'
+}
+
+/** What a choice does, in plain words, for the log and the tablet. */
+export function choiceWords(name: keyof Choices, value: string): string {
+  switch (name) {
+    case 'drying':
+      return value === 'real' ? 'The ground now dries by the real clock (the real time and weather).' : 'The ground now dries by the sim clock (time passing in your sim, by the weather of its time of day).'
+    case 'puddles':
+      return value === 'off' ? 'Big puddles no longer hold the ground up: it dries as soon as the pavement does.' : value === 'wet' ? 'While big puddles stand, the whole ground now looks wet.' : 'While big puddles stand, the whole ground now looks damp.'
+    case 'speed':
+      return value === 'slower' ? 'The ground now dries at about half speed.' : value === 'faster' ? 'The ground now dries at about double speed.' : "The ground now dries at the weather's own speed."
+    case 'power':
+      return value === 'off' ? 'Paused: the sim has its own ground back.' : 'Evaporate is on again.'
+    case 'look':
+      return value === 'auto' ? 'The ground follows the weather again.' : `The whole ground is held at ${value} until you pick Auto.`
+  }
+}

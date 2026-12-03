@@ -1,0 +1,51 @@
+/**
+ * The sim's startup list (exe.xml): adding and removing Evaporate's own entry without touching anything else in it.
+ */
+export const NAME = 'Evaporate'
+
+/** Whether the startup list can hold this path: an older kind of list (windows-1252) has no room for every letter. */
+export const fitsList = (program: string, encoding: 'utf8' | 'latin1'): boolean => encoding === 'utf8' || !/[^\x00-\xff]/.test(program)
+
+const escape = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+/** Our own entry, with the lines around it. Other entries are never matched: the name must be inside the same block. */
+const OURS = /[ \t]*<Launch\.Addon>(?:(?!<\/Launch\.Addon>)[\s\S])*?<Name>\s*Evaporate\s*<\/Name>[\s\S]*?<\/Launch\.Addon>[ \t]*(?:\r?\n)?/g
+
+const EMPTY = [
+  '<?xml version="1.0" encoding="utf-8"?>',
+  '<SimBase.Document Type="Launch" version="1,0">',
+  '  <Descr>Launch</Descr>',
+  '  <Filename>exe.xml</Filename>',
+  '  <Disabled>False</Disabled>',
+  '  <Launch.ManualLoad>False</Launch.ManualLoad>',
+  '</SimBase.Document>',
+  ''
+].join('\r\n')
+
+/** The list without our entry. */
+export const withoutEntry = (xml: string): string => xml.replace(OURS, '')
+
+/** The list with exactly one entry of ours, starting the program at this path. A missing list is made. */
+export function withEntry(xml: string | null, program: string): string {
+  const base = withoutEntry(xml ?? EMPTY)
+  const end = base.lastIndexOf('</SimBase.Document>')
+  if (end < 0) throw new Error('exe.xml is not the kind of file I know, so I did not change it')
+  const nl = base.includes('\r\n') ? '\r\n' : '\n'
+  const entry = ['  <Launch.Addon>', `    <Name>${NAME}</Name>`, '    <Disabled>False</Disabled>', `    <Path>${escape(program)}</Path>`, '  </Launch.Addon>', ''].join(nl)
+  const before = base.slice(0, end)
+  return `${before}${before.endsWith('\n') ? '' : nl}${entry}${base.slice(end)}`
+}
+
+/**
+ * What uninstalling leaves behind, given the list now and the copy saved before installing (null: there was none).
+ * Where nothing else changed since, the list goes back exactly as it was (or is deleted, if the install made it) and the
+ * saved copy goes too; otherwise only our entry is taken out and the copy is kept.
+ */
+export function afterRemoval(current: string, saved: string | null): { list: string | null; keepSaved: boolean } {
+  const cleaned = withoutEntry(current)
+  const bare = (s: string): string => s.replace(/\s+/g, '')
+  if (saved !== null) return bare(cleaned) === bare(saved) ? { list: saved, keepSaved: false } : { list: cleaned, keepSaved: true }
+  return { list: bare(cleaned) === bare(EMPTY) ? null : cleaned, keepSaved: false }
+}
+
+/** The programs the list starts under our name. */
+export const ourPrograms = (xml: string): string[] => (xml.match(OURS) ?? []).map((block) => /<Path>([\s\S]*?)<\/Path>/.exec(block)?.[1]?.trim() ?? '')

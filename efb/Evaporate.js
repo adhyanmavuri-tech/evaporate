@@ -1,0 +1,390 @@
+/* Evaporate: the app in the sim's tablet. It reads what the running mod reports on this PC
+   (http://127.0.0.1:8791/status) every two seconds, and has five choices (an Options card): the clock the ground
+   dries by, the drying speed, the big-puddle look, the ground look, and Evaporate on or off. A tap asks the mod
+   (http://127.0.0.1:8791/set?name=value); the mod keeps the first three for the next start. The flight plan card
+   also has a box for the SimBrief name or Pilot ID (typed on a keyboard drawn on the page, handed to the mod at
+   /simbrief?name=..., which keeps it). The app itself changes nothing in the sim.
+   Plain characters only: the tablet's font has no special symbols. */
+(function () {
+  var sdk = window.msfssdk;
+  var efb = window.EFB_API;
+  if (!sdk || !efb) {
+    console.error('Evaporate: the tablet is not ready, the app was not added.');
+    return;
+  }
+  var FSComponent = sdk.FSComponent;
+  var BASE = 'http://127.0.0.1:8791';
+  var URL = BASE + '/status';
+  var DROP =
+    '<path d="M13 1.5C14.8 4.2 17 7 18.4 9.3C17 8.7 9 8.7 7.6 9.3C9 7 11.2 4.2 13 1.5Z" fill="#43C0F0"/>' +
+    '<path d="M6 13C5.1 14.8 4.7 16.4 4.7 17.9C4.7 22.4 8.4 25.8 13 25.8C17.6 25.8 21.3 22.4 21.3 17.9C21.3 16.4 20.9 14.8 20 13Z" fill="#ffffff"/>';
+  // built into the app, so the icon shows even before the sim has loaded the package files
+  var ICON = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="50" height="52" viewBox="0 0 26 27">' + DROP + '</svg>');
+
+  var BLUE = '#43C0F0';
+  var GREEN = '#3DD68C';
+  var AMBER = '#FFA630';
+  var MUTED = '#8FA6C4';
+  var CARD = 'background:#14233B;border:1px solid #22375A;border-radius:16px;box-sizing:border-box;';
+
+  function esc(x) {
+    var s = String(x === null || x === undefined ? '' : x);
+    // accented letters become plain ones, anything else the font cannot show becomes a space
+    if (s.normalize) s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/[^\x20-\x7e]/g, ' ');
+  }
+  function look(v, puddles) {
+    // big puddles still stand in the low spots long after the pavement itself has dried; the sim has one number
+    // for the whole airport, so while only they are left it shows a damp ground (no standing puddles)
+    var big = typeof puddles === 'number' && puddles >= 0.1;
+    if (v >= 6) return 'Soaked, with puddles';
+    if (v >= 3.7) return big ? 'Wet, big puddles' : 'Wet';
+    if (v >= 3) return big ? 'Damp, big puddles' : 'Damp'; // below this the sim's ground still looks dry
+    return 'Dry';
+  }
+  // one button, lit when it is the one in use. What a tap does is written in its attributes and caught in one place (see
+  // listen), so the page can be redrawn freely: data-do asks the mod, data-act and data-key work on the app's own page
+  function tap(attrs, text, on) {
+    return '<div ' + attrs + (on ? ' data-on="1"' : '') + ' style="margin:0 8px 6px 0;padding:5px 16px;border-radius:12px;font-size:17px;font-weight:700;cursor:pointer;border:1px solid ' +
+      (on ? BLUE + ';background:' + BLUE + ';color:#0B1526' : '#22375A;background:#0B1526;color:' + MUTED) + '">' + text + '</div>';
+  }
+  function button(name, value, text, on) {
+    return tap('data-do="/set?' + name + '=' + value + '"', text, on);
+  }
+  // the SimBrief name or Pilot ID is typed on a keyboard drawn on the page: the sim's own keys (the gear, say) are never
+  // pressed, and it works with the mouse, a touch screen or a VR pointer
+  var MAX_NAME = 40; // the mod keeps no more
+  function key(label, attrs, width) {
+    return '<div ' + attrs + ' style="width:' + width + 'px;height:48px;margin:3px;border-radius:10px;border:1px solid #22375A;background:#0B1526;color:#EAF2FB;font-size:22px;font-weight:700;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer">' + label + '</div>';
+  }
+  function line(inner) {
+    return '<div style="display:flex;flex-wrap:wrap;justify-content:center">' + inner + '</div>';
+  }
+  function letters(text, shift) {
+    return text.split('').map(function (c) {
+      var ch = shift ? c.toUpperCase() : c;
+      return key(ch, 'data-key="' + ch + '"', 62);
+    }).join('');
+  }
+  function keyboard(ui) {
+    var typed = ui.typing;
+    return '<div style="margin-top:8px">' +
+      '<div style="margin:0 0 8px 0;padding:10px 16px;border-radius:12px;background:#0B1526;border:1px solid ' + BLUE + ';font-size:26px;min-height:34px;white-space:pre">' +
+      (typed === '' ? '<span style="color:#5E7699;font-size:18px">Type your SimBrief name or Pilot ID </span>' : esc(typed)) + '<span style="color:' + BLUE + '">|</span></div>' +
+      line(letters('1234567890', false)) +
+      line(letters('qwertyuiop', ui.shift)) +
+      line(letters('asdfghjkl', ui.shift)) +
+      line(key(ui.shift ? 'Shift on' : 'Shift', 'data-act="shift"', 120) + letters('zxcvbnm', ui.shift) + key('Back', 'data-act="back"', 120)) +
+      line(key('_', 'data-key="_"', 62) + key('-', 'data-key="-"', 62) + key('.', 'data-key="."', 62) + key('Space', 'data-key=" "', 220) + key('Clear', 'data-act="clear"', 120)) +
+      '<div style="display:flex;justify-content:center;margin-top:8px">' + tap('data-act="cancel"', 'Cancel', false) + tap('data-act="save"', 'Save', typed.replace(/ /g, '') !== '') + '</div>' +
+      '</div>';
+  }
+  // the SimBrief name: whether one is saved (the mod never tells the name itself), and the keyboard to enter or change it
+  function simbriefRow(saved, ui) {
+    var typing = ui.typing !== null;
+    var state = saved ? '<span style="color:' + GREEN + ';font-weight:700">Saved</span>' : '<span style="color:' + AMBER + ';font-weight:700">Not set</span>';
+    return '<div style="margin-top:12px;padding-top:10px;border-top:1px solid #22375A">' +
+      '<div style="display:flex;align-items:center;flex-wrap:wrap">' +
+      '<div style="width:190px;flex:none;font-size:18px;color:' + MUTED + '">SimBrief name or ID</div>' +
+      '<div style="flex:1;font-size:18px">' + state + '</div>' +
+      (typing ? '' : tap('data-act="open"', saved ? 'Change' : 'Enter name', !saved) + (saved ? tap('data-do="/simbrief?name="', 'Remove', false) : '')) + '</div>' +
+      (typing ? keyboard(ui) : '<div style="font-size:15px;color:#5E7699;margin-top:2px">' +
+        (saved ? 'Used while you are parked and your plan is under 12 hours old. Kept on this PC only.' : 'Enter it and the destination is set on the way. Kept on this PC only.') + '</div>') +
+      '</div>';
+  }
+  // a label with its buttons, and a line under it saying what the one in use means
+  function row(label, name, list, current, hints) {
+    return '<div style="padding:10px 0 6px 0;border-top:1px solid #22375A">' +
+      '<div style="display:flex;align-items:center;flex-wrap:wrap">' +
+      '<div style="width:190px;flex:none;font-size:18px;color:' + MUTED + '">' + label + '</div>' +
+      list.map(function (c) { return button(name, c[0], c[1], current === c[0]); }).join('') + '</div>' +
+      (hints[current] ? '<div style="font-size:15px;color:#5E7699;margin-top:2px">' + hints[current] + '</div>' : '') + '</div>';
+  }
+  // what the pilot can choose; the mod keeps the first three for the next start, the last two last until the sim closes
+  function optionsCard(o) {
+    var held = 'Held at this look until you pick Auto. It also resets when the sim restarts.';
+    return '<div style="' + CARD + 'padding:12px 24px 6px 24px;margin-bottom:14px">' +
+      '<div style="font-size:16px;color:' + MUTED + ';margin-bottom:2px">Options</div>' +
+      row('Dries by', 'drying', [['sim', 'Sim clock'], ['real', 'Real clock']], o.drying, {
+        sim: 'Dries as time passes in your sim, by the weather of its time of day.',
+        real: 'Dries by the real time and weather, whatever your sim clock shows.'
+      }) +
+      row('Drying speed', 'speed', [['slower', 'Slower'], ['normal', 'Normal'], ['faster', 'Faster']], o.speed, {
+        slower: 'About half speed. It also changes how wet the ground is when you arrive.',
+        normal: 'The weather\'s own speed.',
+        faster: 'About double speed. It also changes how wet the ground is when you arrive.'
+      }) +
+      row('Big puddles', 'puddles', [['off', 'Off'], ['damp', 'Damp'], ['wet', 'Wet']], o.puddles, {
+        off: 'The ground dries as soon as the pavement does.',
+        damp: 'While big puddles stand, the whole ground looks damp.',
+        wet: 'While big puddles stand, the whole ground looks wet.'
+      }) +
+      row('Ground look', 'look', [['auto', 'Auto'], ['dry', 'Dry'], ['damp', 'Damp'], ['wet', 'Wet'], ['soaked', 'Soaked']], o.look, {
+        auto: 'Worked out from the weather.', dry: held, damp: held, wet: held, soaked: held
+      }) +
+      row('Evaporate', 'power', [['on', 'On'], ['off', 'Off']], o.power, {
+        on: 'Working: it sets the ground from the weather.',
+        off: 'Paused: the sim has its own ground back.'
+      }) +
+      '</div>';
+  }
+  function pill(text, colour, back) {
+    return '<div style="padding:7px 18px;border-radius:22px;font-size:19px;font-weight:700;color:' + colour + ';background:' + back + '">' + text + '</div>';
+  }
+  function chip(label, value, colour) {
+    return '<div style="margin:0 12px 8px 0;padding:8px 16px;border-radius:12px;background:#0B1526;font-size:17px;color:' + MUTED + '">' + label +
+      ' <span style="color:' + (colour || '#EAF2FB') + ';font-weight:700">' + value + '</span></div>';
+  }
+  function header(right) {
+    return '<div style="display:flex;align-items:center;margin-bottom:14px">' +
+      // sizes as styles: the tablet's engine ignores width and height written on a drawing
+      '<svg style="width:40px;height:42px;flex:none" viewBox="0 0 26 27">' + DROP + '</svg>' +
+      '<div style="font-size:34px;font-weight:700;margin-left:14px;flex:1">Evaporate</div>' + right + '</div>';
+  }
+  function gauge(v, known) {
+    var round = 2 * Math.PI * 62;
+    var part = known ? (Math.max(0, Math.min(10, v)) / 10) * round : 0;
+    return '<svg style="width:168px;height:168px;flex:none" viewBox="0 0 156 156">' +
+      '<circle cx="78" cy="78" r="62" fill="none" stroke="#0B1526" stroke-width="15"/>' +
+      (part > 1 ? '<circle cx="78" cy="78" r="62" fill="none" stroke="' + BLUE + '" stroke-width="15" stroke-linecap="round" stroke-dasharray="' + part.toFixed(1) + ' ' + round.toFixed(1) + '" transform="rotate(-90 78 78)"/>' : '') +
+      '<text x="78" y="86" text-anchor="middle" font-size="42" font-weight="700" fill="#EAF2FB">' + (known ? v.toFixed(1) : '-') + '</text>' +
+      '<text x="78" y="110" text-anchor="middle" font-size="14" fill="' + MUTED + '">of 10</text></svg>';
+  }
+  function now(s) {
+    var known = typeof s.ground === 'number';
+    var v = known ? s.ground : 0;
+    var place = s.airport ? 'Ground at ' + esc(s.airport) : 'In flight';
+    var rain = s.rain > 0 ? s.rain.toFixed(1) + ' mm/h' : 'none';
+    return '<div style="display:flex;margin-bottom:14px">' +
+      '<div style="' + CARD + 'width:210px;padding:12px;display:flex;flex-direction:column;align-items:center;justify-content:center">' + gauge(v, known) + '</div>' +
+      '<div style="' + CARD + 'flex:1;min-width:0;margin-left:14px;padding:16px 24px 8px 24px">' +
+      '<div style="font-size:18px;color:' + MUTED + '">' + place + '</div>' +
+      '<div style="font-size:38px;font-weight:700;margin:2px 0 6px 0">' + (known ? look(v, s.puddles) : 'Waiting') + '</div>' +
+      '<div style="font-size:19px;line-height:1.35;margin-bottom:14px">' + esc(s.reason) + '</div>' +
+      '<div style="display:flex;flex-wrap:wrap">' +
+      chip('Should be', typeof s.want === 'number' ? s.want.toFixed(1) : '-') +
+      chip('Rain in sim', rain, s.rain > 0 ? BLUE : '') +
+      chip('Sim reads', s.simWet === 1 ? 'wet' : 'dry', s.simWet === 1 ? BLUE : '') +
+      (typeof s.puddles === 'number' ? chip('Big puddles', Math.round(s.puddles * 100) + '% left', BLUE) : '') +
+      '</div></div></div>';
+  }
+  function flight(s, ui) {
+    // an older mod does not say whether a name is saved, and cannot keep one: no box then
+    var row = typeof s.simbriefSaved === 'boolean' ? simbriefRow(s.simbriefSaved, ui) : '';
+    if (!s.destination) {
+      return '<div style="' + CARD + 'padding:14px 24px;margin-bottom:14px">' +
+        '<div style="font-size:19px;font-weight:700">No current flight plan</div>' +
+        '<div style="font-size:16px;color:' + MUTED + ';margin-top:4px">' + (s.simbriefSaved === false ? 'Enter your SimBrief name below, then make' : 'Make') +
+        ' a SimBrief plan from this airport (under 12 hours old) and the destination is set on the way.</div>' + row + '</div>';
+    }
+    var total = s.totalKm > 0 ? s.totalKm : 1;
+    var done = typeof s.toGoKm === 'number' ? Math.max(0, Math.min(1, 1 - s.toGoKm / total)) : 0;
+    var setFrom = Math.max(0, Math.min(1, 1 - 260 / total));
+    return '<div style="' + CARD + 'padding:14px 24px;margin-bottom:14px">' +
+      '<div style="display:flex;align-items:center">' +
+      '<div style="font-size:28px;font-weight:700">' + esc(s.departure) + '</div>' +
+      '<div style="flex:1;height:8px;margin:0 18px;background:#0B1526;border-radius:4px;position:relative">' +
+      '<div style="position:absolute;left:0;top:0;height:8px;border-radius:4px;background:' + BLUE + ';width:' + (done * 100).toFixed(1) + '%"></div>' +
+      '<div style="position:absolute;top:-6px;height:20px;width:3px;background:' + AMBER + ';left:' + (setFrom * 100).toFixed(1) + '%"></div>' +
+      '<div style="position:absolute;top:-5px;width:18px;height:18px;margin-left:-9px;border-radius:9px;background:#ffffff;left:' + (done * 100).toFixed(1) + '%"></div>' +
+      '</div><div style="font-size:28px;font-weight:700">' + esc(s.destination) + '</div></div>' +
+      '<div style="display:flex;font-size:17px;color:' + MUTED + ';margin-top:10px">' +
+      '<div style="flex:1">' + (typeof s.toGoKm === 'number' ? Math.round(s.toGoKm * 0.539957) + ' nm to go' : '') + (s.eta ? ', arriving about ' + esc(s.eta.slice(11, 16)) + ' UTC' : '') + '</div>' +
+      '<div><span style="color:' + AMBER + '">|</span> destination ground set from here</div></div>' + row + '</div>';
+  }
+  // the newest few different messages: repeats and "looking up" notes say nothing new
+  function news(log) {
+    var seen = {};
+    var out = [];
+    for (var i = log.length - 1; i >= 0 && out.length < 3; i--) {
+      var m = /^(\d\d:\d\d):\d\d\s+(.*)$/.exec(log[i]);
+      var text = m ? m[2] : log[i];
+      if (/^Looking up /.test(text) || seen[text]) continue;
+      seen[text] = true;
+      out.push({ time: m ? m[1] : '', text: text.length > 190 ? text.slice(0, 187) + '...' : text });
+    }
+    return out;
+  }
+  function activity(s) {
+    var rows = news(s.log || []);
+    if (!rows.length) return '';
+    return '<div style="' + CARD + 'padding:10px 24px 6px 24px">' +
+      '<div style="font-size:16px;color:' + MUTED + ';margin-bottom:4px">Latest</div>' +
+      rows.map(function (r) {
+        return '<div style="display:flex;padding:6px 0;border-top:1px solid #22375A">' +
+          '<div style="width:62px;flex-shrink:0;font-size:16px;line-height:1.35;color:' + BLUE + '">' + esc(r.time) + '</div>' +
+          '<div style="flex:1;min-width:0;font-size:16px;line-height:1.35;max-height:2.7em;overflow:hidden">' + esc(r.text) + '</div></div>';
+      }).join('') + '</div>';
+  }
+  // `ui` is what the page itself remembers: the SimBrief name being typed (null: no keyboard) and the shift key
+  function page(s, ui) {
+    if (!s) {
+      return header(pill('Not running', AMBER, '#3D2A0F')) +
+        '<div style="' + CARD + 'padding:22px 26px;font-size:20px;line-height:1.55">' +
+        'Evaporate is not running on this PC.<br/>It starts with the sim. If it did not, run <b>evaporate-start.exe</b> in the mod\'s helper\\bin folder.</div>';
+    }
+    var running = s.state === 'running';
+    return header(running ? pill('Running', GREEN, '#0F3D2A') : pill(esc(s.state), AMBER, '#3D2A0F')) +
+      now(s) + flight(s, ui) + (s.options ? optionsCard(s.options) : '') + activity(s) +
+      '<div style="font-size:13px;color:#5E7699;margin-top:8px">Weather: airport reports (Iowa State archive) and Open-Meteo.com</div>';
+  }
+
+  var View = (function (Base) {
+    return class EvaporateView extends Base {
+      constructor(props) {
+        super(props);
+        this.root = FSComponent.createRef();
+        this.timer = null;
+        this.shown = '';
+        this.last = null; // the status drawn last
+        this.typing = null; // the SimBrief name being typed (null: the keyboard is closed)
+        this.shift = false; // the next letter typed is a capital
+      }
+      onAfterRender() {
+        var el = this.root.getOrDefault();
+        if (el && el.addEventListener) this.listen(el);
+        this.draw(null);
+        this.poll();
+        this.timer = setInterval(() => this.poll(), 2000);
+      }
+      // one listener for the whole page: it is redrawn from text, so the buttons cannot hold their own
+      listen(el) {
+        el.addEventListener('click', (e) => {
+          var t = e && e.target;
+          var read = (name) => (t.getAttribute ? t.getAttribute(name) : null);
+          while (t && t !== el) {
+            var go = read('data-do');
+            if (go) {
+              this.pick(go);
+              return;
+            }
+            var act = read('data-act');
+            if (act) {
+              this.act(act);
+              return;
+            }
+            var ch = read('data-key');
+            if (ch) {
+              this.type(ch);
+              return;
+            }
+            t = t.parentNode;
+          }
+        });
+      }
+      // a switch: asks the mod for something (a place on its own address), then shows at once what it says now
+      pick(go) {
+        if (typeof go !== 'string' || go.charAt(0) !== '/') return Promise.resolve();
+        return fetch(BASE + go, { cache: 'no-store' }).catch(() => null).then(() => this.poll());
+      }
+      // one key of the SimBrief keyboard
+      type(ch) {
+        if (this.typing === null || typeof ch !== 'string' || ch.length !== 1 || this.typing.length >= MAX_NAME) return;
+        this.typing += ch;
+        this.shift = false;
+        this.redraw();
+      }
+      // the other buttons of the SimBrief keyboard
+      act(name) {
+        if (name === 'open') {
+          this.typing = '';
+          this.shift = false;
+        } else if (this.typing === null) {
+          return Promise.resolve();
+        } else if (name === 'save') {
+          return this.save();
+        } else if (name === 'cancel') {
+          this.typing = null;
+        } else if (name === 'back') {
+          this.typing = this.typing.slice(0, -1);
+        } else if (name === 'clear') {
+          this.typing = '';
+        } else if (name === 'shift') {
+          this.shift = !this.shift;
+        } else {
+          return Promise.resolve();
+        }
+        this.redraw();
+        return Promise.resolve();
+      }
+      // hands what was typed to the mod, which keeps it and looks for the plan; the keyboard closes once the mod has taken it
+      save() {
+        var text = this.typing;
+        if (text === null || text.trim() === '') return Promise.resolve();
+        return fetch(BASE + '/simbrief?name=' + encodeURIComponent(text), { cache: 'no-store' })
+          .then((r) => {
+            if (r && r.ok === false) throw new Error('the mod did not take it');
+            this.typing = null;
+            this.shift = false;
+            return this.poll();
+          })
+          .catch(() => this.redraw()); // not taken: what was typed stays on the keyboard
+      }
+      redraw() {
+        this.draw(this.last);
+      }
+      poll() {
+        return fetch(URL, { cache: 'no-store' }).then((r) => r.json()).then((s) => this.draw(s)).catch(() => this.draw(null));
+      }
+      draw(s) {
+        this.last = s;
+        var el = this.root.getOrDefault();
+        if (!el) return;
+        var html = page(s, { typing: this.typing, shift: this.shift });
+        // only redraw when something changed, and keep the place the pilot has scrolled to
+        if (html !== this.shown) {
+          this.shown = html;
+          var top = el.scrollTop;
+          el.innerHTML = html;
+          if (top) el.scrollTop = top;
+        }
+      }
+      onOpen() {}
+      onClose() {}
+      onResume() { this.poll(); }
+      onPause() {}
+      onUpdate() {}
+      registerViews() {}
+      routeGamepadInteractionEvent() { return false; }
+      handlePageKeyAction() {}
+      render() {
+        // the top padding clears the tablet's status bar; the view itself ends above the tablet's bottom bar
+        return FSComponent.buildComponent('div', { ref: this.root, style: 'width:100%;height:100%;box-sizing:border-box;padding:50px 30px 20px 30px;overflow-y:auto;background:#0B1526;color:#EAF2FB' });
+      }
+      destroy() {
+        if (this.timer) clearInterval(this.timer);
+        super.destroy();
+      }
+    };
+  })(sdk.DisplayComponent);
+
+  class Evaporate {
+    constructor() {
+      this.available = sdk.Subject.create(true);
+      this.BootMode = 0; // cold: created when first opened
+      this.SuspendMode = 0; // sleeps when another app is shown
+      this.favoriteIndex = -1;
+      this.options = {};
+      this.isReady = false;
+    }
+    _install(props) {
+      this.bus = props.bus;
+      this.options = props.options || {};
+      this.favoriteIndex = props.favoriteIndex === undefined ? -1 : props.favoriteIndex;
+      this.isReady = true;
+      Coherent.trigger('EFB_APP_INSTALLED', this.name, this.internalName, '1.0.3', this.getVersion());
+      return Promise.resolve();
+    }
+    install() { return Promise.resolve(); }
+    get name() { return 'Evaporate'; }
+    get internalName() { return 'Evaporate'; }
+    get icon() { return ICON; }
+    get compatibleAircraftModels() { return undefined; }
+    getIsSearchable() { return true; }
+    getIsFavoritable() { return true; }
+    getVersion() { return '0.4.0'; }
+    render() { return FSComponent.buildComponent(View, { bus: this.bus }); }
+  }
+
+  efb.use(Evaporate);
+})();

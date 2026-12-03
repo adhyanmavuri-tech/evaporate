@@ -1,0 +1,21 @@
+{
+  "name": "evaporate",
+  "productName": "Evaporate",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Keeps airport ground in Microsoft Flight Simulator 2024 as wet as the real weather of the past days says: a calculator that works offline, and the mod that sets it in the sim.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "mod": "node src/control/run.ts",
+    "build-engine": "(if not exist helper\\bin mkdir helper\\bin) && C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe /nologo /platform:x64 /optimize /out:helper\\bin\\groundctl.exe helper\\src\\groundctl.cs",
+    "build-starter": "(if not exist helper\\bin mkdir helper\\bin) && C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe /nologo /target:winexe /optimize /out:helper\\bin\\evaporate-start.exe helper\\src\\start.cs",
+    "install-app": "node tools/install-efb.mjs",
+    "bug-report": "node tools/bug-report.ts"
+  },
+  "dependencies": {
+    "node-simconnect": "^4.2.1"
+  }
+}

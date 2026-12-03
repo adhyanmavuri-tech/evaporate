@@ -1,0 +1,4 @@
+* text=auto
+*.bat text eol=crlf
+README.md text eol=crlf
+THIRD-PARTY.txt text eol=crlf
