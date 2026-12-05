@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { simBuildEntries } from './control/simbuild.ts'
 
 const literal = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
@@ -111,8 +112,19 @@ export function versions(root: string, community: string): Record<string, string
   }
 }
 
-/** A bug file: what happened, the versions, the end of the mod's log and the last flight report. */
-export function bugFile(o: { what: string; versions: Record<string, string>; runLog: string; flightReport?: string; now?: Date }): ReportFile {
+/** What the helper last said about the sim's program (the mod keeps it in logs/sim-build.json), as lines for a bug file. */
+export function simLines(root: string): Record<string, string> {
+  let raw: unknown
+  try {
+    raw = JSON.parse(fs.readFileSync(path.join(root, 'logs', 'sim-build.json'), 'utf8'))
+  } catch {
+    raw = undefined
+  }
+  return simBuildEntries(raw)
+}
+
+/** A bug file: what happened, the versions, the end of the mod's log, the last flight report and, if there is one, a scan of the sim. */
+export function bugFile(o: { what: string; versions: Record<string, string>; runLog: string; flightReport?: string; scan?: string; now?: Date }): ReportFile {
   const when = (o.now ?? new Date()).toISOString()
   const block = (text: string): string => ['```', text.trim() || '(empty)', '```'].join('\n')
   const parts = [
@@ -125,7 +137,8 @@ export function bugFile(o: { what: string; versions: Record<string, string>; run
     o.what.trim(),
     "## The end of the mod's log",
     block(o.runLog.trimEnd().split(/\r?\n/).slice(-200).join('\n')),
-    ...(o.flightReport ? ['## The last flight report', block(o.flightReport)] : [])
+    ...(o.flightReport ? ['## The last flight report', block(o.flightReport)] : []),
+    ...(o.scan?.trim() ? ['## A scan of the sim (scan-sim.bat)', block(o.scan.trimEnd().split(/\r?\n/).slice(0, 300).join('\n'))] : [])
   ]
   return { to: `bugs/bug-${when.slice(0, 19).replace(/[:T]/g, '-')}.md`, text: `${parts.join('\n\n')}\n` }
 }
@@ -151,5 +164,5 @@ export function gatherBug(root: string, community: string, what: string, now = n
   } catch {
     flightReport = undefined
   }
-  return bugFile({ what, versions: versions(root, community), runLog: text(path.join(root, 'logs', 'evaporate-run.log')), flightReport, now })
+  return bugFile({ what, versions: { ...versions(root, community), ...simLines(root) }, runLog: text(path.join(root, 'logs', 'evaporate-run.log')), flightReport, scan: text(path.join(root, 'logs', 'sim-scan.txt')), now })
 }

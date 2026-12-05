@@ -5,11 +5,13 @@
  */
 import http from 'node:http'
 import { DEFAULT_CHOICES, type Choices } from './choices.ts'
+import type { SimStatus } from './simbuild.ts'
 
 export const STATUS_PORT = 8791
 
 export interface Status {
-  state: 'starting' | 'waiting for the sim' | 'waiting for a flight' | 'running' | 'paused' | 'stopped'
+  /** "sim not supported": the sim is running but is not a program the mod knows (see simbuild.ts), so the mod changes nothing. */
+  state: 'starting' | 'waiting for the sim' | 'waiting for a flight' | 'sim not supported' | 'running' | 'paused' | 'stopped'
   airport: string | null
   ground: number | null
   want: number | null
@@ -28,10 +30,16 @@ export interface Status {
   puddles: number | null
   /** The clock the ground dries by after it is set: the time passing in the sim, or the real time (also in `options`; kept for older tablets). */
   drying: 'sim' | 'real'
+  /** What the ground is set for right now: the real time, or the date and time the sim shows (the pilot's choice, unless that date has no weather to follow). */
+  groundMode: 'real' | 'sim'
+  /** The date and time (ISO, UTC) the ground is worked out for while `groundMode` is "sim"; null otherwise. */
+  moment: string | null
   /** What the pilot has chosen in the tablet app (sim time drying, damp big puddles, normal speed, on, auto unless chosen otherwise). */
   options: Choices
   /** Whether a SimBrief name or Pilot ID is saved. Never the name itself: this page is open to every program on this PC. */
   simbriefSaved: boolean
+  /** What the helper says about the sim's program, without its path (this page is open to every program on this PC); null until it has said. */
+  sim: SimStatus | null
   updated: string
   log: string[]
 }
@@ -51,8 +59,11 @@ export const newStatus = (): Status => ({
   simWet: 0,
   puddles: null,
   drying: 'sim',
+  groundMode: 'real',
+  moment: null,
   options: { ...DEFAULT_CHOICES },
   simbriefSaved: false,
+  sim: null,
   updated: new Date().toISOString(),
   log: []
 })

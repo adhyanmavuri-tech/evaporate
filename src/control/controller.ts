@@ -13,7 +13,7 @@
  * 1.5 mm, soaked at about 4 mm) and is then dried by the airport's weather.
  */
 import { BIG_PUDDLE_MIN, DEFAULT_PARAMS, MOD_MODEL, dryStep, rainStep, type GroundParams } from '../wetness.ts'
-import type { HeldLook, PuddleLook } from './choices.ts'
+import type { GroundFor, HeldLook, PuddleLook } from './choices.ts'
 
 export interface Reading {
   /** The moment the ground is worked out for, ms (see dryingMoment): the running mod passes it in place of the sim's own clock. */
@@ -257,6 +257,57 @@ export const followClock = (clock: DryingClock | null, spot: string | null, sett
 export function dryingMoment(mode: DryingMode, clock: DryingClock | null, simMs: number, nowMs: number): number {
   if (mode === 'real' || clock === null) return nowMs
   return Math.min(clock.realMs + Math.max(0, simMs - clock.simMs), nowMs + GROUND_CLOCK_HOURS * 3_600_000)
+}
+
+/** The oldest sim date the ground follows: the weather reports that can be looked up go back about this far. */
+export const SIM_DATE_OLDEST_MS = Date.UTC(2000, 0, 1)
+/** A sim date further ahead of the real time than this has no weather to follow (the forecast that can be looked up reaches about two weeks). */
+export const SIM_DATE_AHEAD_DAYS = 14
+/** How far a look-up may reach from the real time when the ground is set for the sim's date (the weather then comes from the archives, however long ago). */
+export const SIM_DATE_MAX_OFFSET_HOURS = 24 * 366 * 100
+
+/** The moment the ground is worked out for, and what it follows. */
+export interface GroundMoment {
+  ms: number
+  /** 'sim': the date and time the sim shows. 'real': the real time now (and the time passing after it, by the drying clock). */
+  mode: GroundFor
+  /** True when the pilot chose the sim's date but it has no weather to follow, so the real time is used instead. */
+  fellBack: boolean
+}
+
+/**
+ * The moment the ground is worked out for, by what the pilot chose to set it for. 'real' is today's way (see dryingMoment):
+ * the real weather of the real time, whatever the sim shows. 'sim' is the sim's own date and time, from the real weather
+ * recorded then (or forecast, for a date up to two weeks ahead); the ground then follows the sim's clock, so "Dries by"
+ * does not matter. A sim date with no weather to follow (before 2000, more than two weeks ahead, or no date at all) falls
+ * back to the real time.
+ */
+export function groundMoment(groundFor: GroundFor, drying: DryingMode, clock: DryingClock | null, simMs: number, nowMs: number): GroundMoment {
+  // a sim time that is not a number (nothing read yet) must never become the moment: it is the real time then
+  const real = (fellBack: boolean): GroundMoment => ({ ms: Number.isFinite(simMs) ? dryingMoment(drying, clock, simMs, nowMs) : nowMs, mode: 'real', fellBack })
+  if (groundFor === 'real') return real(false)
+  const usable = Number.isFinite(simMs) && simMs >= SIM_DATE_OLDEST_MS && simMs - nowMs <= SIM_DATE_AHEAD_DAYS * 86_400_000
+  return usable ? { ms: simMs, mode: 'sim', fellBack: false } : real(true)
+}
+
+/** A gap between two clocks, in plain words. */
+export const gapWords = (ms: number): string => {
+  const hours = Math.abs(ms) / 3_600_000
+  return hours >= 48 ? `${Math.round(hours / 24)} days` : `${hours.toFixed(1)} hours`
+}
+
+/**
+ * What to tell the pilot about the sim's clock being apart from the real one (more than ten minutes), or about a sim date the
+ * mod cannot follow; '' when there is nothing to say. `offMs` is the sim's time minus the real time.
+ */
+export function clockWords(offMs: number, moment: GroundMoment, drying: DryingMode): string {
+  if (!Number.isFinite(offMs) || Math.abs(offMs) <= 10 * 60_000) return ''
+  const gap = `The time in your sim is ${gapWords(offMs)} ${offMs < 0 ? 'behind' : 'ahead of'} the real time.`
+  if (moment.fellBack) return `${gap} I follow sim dates from the year 2000 to two weeks ahead, so the ground is set for the real time instead.`
+  if (moment.mode === 'sim') {
+    return `${gap} The ground is set for your sim's date and time (${new Date(moment.ms).toISOString().slice(0, 16).replace('T', ' ')} UTC), from the real weather of then, and follows your sim's clock from there.`
+  }
+  return `${gap} The ground is set for the real time, and then ${drying === 'sim' ? 'dries as time passes in your sim, by the weather of the time of day your sim shows' : 'dries by the real time and weather'}.`
 }
 
 /** Whether a look-up's values cover a moment: not before it was made (give or take five minutes) and not after its last value. */

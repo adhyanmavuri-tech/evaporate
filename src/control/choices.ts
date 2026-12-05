@@ -10,9 +10,17 @@ export type DryingSpeed = 'slower' | 'normal' | 'faster'
 /** A look the whole ground can be held at, whatever the weather says. */
 export type HeldLook = 'dry' | 'damp' | 'wet' | 'soaked'
 export type GroundLook = 'auto' | HeldLook
+/** What the ground is set for: the real time now, or the date and time the sim shows. */
+export type GroundFor = 'real' | 'sim'
 
 export interface Choices {
-  /** The clock the ground dries by after it is set from real life: the time passing in the sim, or the real time. */
+  /**
+   * What the ground is set for. 'real' (the default): the real weather of the real time now, whatever date the sim shows.
+   * 'sim': the real weather recorded for the date and time the sim shows, so a sim set to an earlier day gets the ground
+   * of that day (see groundMoment in controller.ts).
+   */
+  groundFor: GroundFor
+  /** The clock the ground dries by after it is set from real life: the time passing in the sim, or the real time. Not used while the ground is set for the sim's date. */
   drying: 'sim' | 'real'
   puddles: PuddleLook
   speed: DryingSpeed
@@ -24,6 +32,7 @@ export interface Choices {
 
 /** Every value each choice knows. */
 export const CHOICE_VALUES: { [K in keyof Choices]: readonly Choices[K][] } = {
+  groundFor: ['real', 'sim'],
   drying: ['sim', 'real'],
   puddles: ['off', 'damp', 'wet'],
   speed: ['slower', 'normal', 'faster'],
@@ -31,7 +40,7 @@ export const CHOICE_VALUES: { [K in keyof Choices]: readonly Choices[K][] } = {
   look: ['auto', 'dry', 'damp', 'wet', 'soaked']
 }
 
-export const DEFAULT_CHOICES: Choices = { drying: 'sim', puddles: 'damp', speed: 'normal', power: 'on', look: 'auto' }
+export const DEFAULT_CHOICES: Choices = { groundFor: 'real', drying: 'sim', puddles: 'damp', speed: 'normal', power: 'on', look: 'auto' }
 
 /** What each speed does to the weather's drying. */
 export const SPEED_FACTOR: Record<DryingSpeed, number> = { slower: 0.5, normal: 1, faster: 2 }
@@ -46,7 +55,7 @@ export const speedParams = (speed: DryingSpeed, deepMaxMmH = 1): { dryingScale: 
  * The choices kept in settings.json between starts, with the name each has there. The others last until the sim closes:
  * a forgotten pause or held look must not spoil the next flight.
  */
-export const KEPT: Partial<Record<keyof Choices, string>> = { drying: 'dryingClock', puddles: 'puddleLook', speed: 'dryingSpeed' }
+export const KEPT: Partial<Record<keyof Choices, string>> = { groundFor: 'groundFor', drying: 'dryingClock', puddles: 'puddleLook', speed: 'dryingSpeed' }
 
 /** A choice by name and value, or null when it is not one the mod knows. */
 export function parseChoice(name: string, value: string): { name: keyof Choices; value: string } | null {
@@ -55,7 +64,7 @@ export function parseChoice(name: string, value: string): { name: keyof Choices;
   return allowed.includes(value) ? { name: name as keyof Choices, value } : null
 }
 
-/** The choices kept in settings.json. Anything missing, or not a value the choice knows, stays at its default (sim time drying, damp, normal). */
+/** The choices kept in settings.json. Anything missing, or not a value the choice knows, stays at its default (the real time, sim time drying, damp, normal). */
 export function choicesFromSettings(settings: Record<string, unknown>): Choices {
   const choices: Choices = { ...DEFAULT_CHOICES }
   for (const [name, key] of Object.entries(KEPT) as [keyof Choices, string][]) {
@@ -67,6 +76,7 @@ export function choicesFromSettings(settings: Record<string, unknown>): Choices 
 
 /** The names of the choices in plain words, for the log. */
 export const CHOICE_LABEL: Record<keyof Choices, string> = {
+  groundFor: 'what the ground is set for',
   drying: 'the drying clock',
   puddles: 'the big-puddle look',
   speed: 'the drying speed',
@@ -77,6 +87,10 @@ export const CHOICE_LABEL: Record<keyof Choices, string> = {
 /** What a choice does, in plain words, for the log and the tablet. */
 export function choiceWords(name: keyof Choices, value: string): string {
   switch (name) {
+    case 'groundFor':
+      return value === 'sim'
+        ? 'The ground is now set for the date and time your sim shows, from the real weather recorded then. "Dries by" no longer matters: it follows your sim\'s clock.'
+        : 'The ground is now set for the real time, whatever date and time your sim shows.'
     case 'drying':
       return value === 'real' ? 'The ground now dries by the real clock (the real time and weather).' : 'The ground now dries by the sim clock (time passing in your sim, by the weather of its time of day).'
     case 'puddles':

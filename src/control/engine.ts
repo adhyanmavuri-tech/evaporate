@@ -8,6 +8,7 @@ import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import type { Settings } from './controller.ts'
+import { buildWords, parseBuild, type SimInfo } from './simbuild.ts'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -20,16 +21,23 @@ export interface Engine {
   /** Puts the sim's own settings back and stops. The ground then dries at the sim's own speed. */
   close(): Promise<void>
   readonly alive: boolean
+  /** What the helper last said about the sim's program: null before it has said, or when it is an older helper that says nothing. */
+  readonly sim: SimInfo | null
 }
 
 interface Reply {
   ok: boolean
   error?: string
   ground?: { records: number; target: number; current: number } | null
+  /** Whether the sim's code is the one the ground's record was found in. */
+  supported?: boolean
+  /** The sim's program (see simbuild.ts). */
+  build?: unknown
 }
 
-export async function startEngine(exe = path.join(root, 'helper', 'bin', 'groundctl.exe')): Promise<Engine> {
-  const child: ChildProcessWithoutNullStreams = spawn(exe, ['serve'], { windowsHide: true })
+/** `args` is what the helper is started with: "serve" (the other word is for tests that stand in for the helper). */
+export async function startEngine(exe = path.join(root, 'helper', 'bin', 'groundctl.exe'), args: string[] = ['serve']): Promise<Engine> {
+  const child: ChildProcessWithoutNullStreams = spawn(exe, args, { windowsHide: true })
   const waiting: ((r: Reply) => void)[] = []
   const early: Reply[] = []
   let alive = true
@@ -62,20 +70,31 @@ export async function startEngine(exe = path.join(root, 'helper', 'bin', 'ground
     if (!alive) return Promise.resolve({ ok: false, error: 'the engine stopped' })
     return new Promise((resolve) => waiting.push(resolve))
   }
+  // what the helper says about the sim's program comes with its answers (the first one included, even when it is a refusal)
+  let sim: SimInfo | null = null
+  const learn = (r: Reply): void => {
+    const build = parseBuild(r.build)
+    if (build) sim = { build, supported: typeof r.supported === 'boolean' ? r.supported : null }
+  }
   const send = async (command: string): Promise<Reply> => {
     if (!alive) throw new Error('the engine is not running')
     const answer = reply()
     child.stdin.write(`${command}\n`)
     const r = await answer
+    learn(r)
     if (!r.ok) throw new Error(r.error ?? 'the engine refused')
     return r
   }
   const ready = await reply()
-  if (!ready.ok) throw new Error(`The engine could not attach to the sim: ${ready.error}`)
+  learn(ready)
+  if (!ready.ok) throw new Error(`The engine could not attach to the sim: ${ready.error}${sim ? ` (the sim: ${buildWords((sim as SimInfo).build)})` : ''}`)
   let last: Settings | null = null
   return {
     get alive() {
       return alive
+    },
+    get sim() {
+      return sim
     },
     async set(s) {
       if (!last || last.wet !== s.wet) await send(`set wet ${s.wet}`)

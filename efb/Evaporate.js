@@ -1,9 +1,11 @@
 /* Evaporate: the app in the sim's tablet. It reads what the running mod reports on this PC
-   (http://127.0.0.1:8791/status) every two seconds, and has five choices (an Options card): the clock the ground
-   dries by, the drying speed, the big-puddle look, the ground look, and Evaporate on or off. A tap asks the mod
-   (http://127.0.0.1:8791/set?name=value); the mod keeps the first three for the next start. The flight plan card
+   (http://127.0.0.1:8791/status) every two seconds, and has six choices (an Options card): what the ground is set for
+   (the real time or the sim's date), the clock the ground dries by, the drying speed, the big-puddle look, the ground
+   look, and Evaporate on or off. A tap asks the mod
+   (http://127.0.0.1:8791/set?name=value); the mod keeps the first four for the next start. The flight plan card
    also has a box for the SimBrief name or Pilot ID (typed on a keyboard drawn on the page, handed to the mod at
-   /simbrief?name=..., which keeps it). The app itself changes nothing in the sim.
+   /simbrief?name=..., which keeps it). The app itself changes nothing in the sim. When the sim is a program the mod
+   does not know, the mod says so (state "sim not supported", with the sim's version and store) and this page shows it.
    Plain characters only: the tablet's font has no special symbols. */
 (function () {
   var sdk = window.msfssdk;
@@ -32,6 +34,11 @@
     // accented letters become plain ones, anything else the font cannot show becomes a space
     if (s.normalize) s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
     return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/[^\x20-\x7e]/g, ' ');
+  }
+  // the sim as the mod saw it: its version and which store it came from (an older mod says nothing)
+  function simWords(sim) {
+    var store = sim.edition === 'steam' ? 'Steam' : sim.edition === 'store' ? 'Microsoft Store or Xbox' : 'another store or folder';
+    return 'version ' + esc(sim.version || 'unknown') + ', ' + store;
   }
   function look(v, puddles) {
     // big puddles still stand in the low spots long after the pavement itself has dried; the sim has one number
@@ -100,12 +107,19 @@
       list.map(function (c) { return button(name, c[0], c[1], current === c[0]); }).join('') + '</div>' +
       (hints[current] ? '<div style="font-size:15px;color:#5E7699;margin-top:2px">' + hints[current] + '</div>' : '') + '</div>';
   }
-  // what the pilot can choose; the mod keeps the first three for the next start, the last two last until the sim closes
+  // what the pilot can choose; the mod keeps the first four for the next start, the last two last until the sim closes
   function optionsCard(o) {
     var held = 'Held at this look until you pick Auto. It also resets when the sim restarts.';
+    // with the sim's date the ground follows the sim's own clock, so the drying clock has nothing left to decide
+    var unused = 'Not used while Ground for is Sim date: the ground follows your sim\'s clock.';
     return '<div style="' + CARD + 'padding:12px 24px 6px 24px;margin-bottom:14px">' +
       '<div style="font-size:16px;color:' + MUTED + ';margin-bottom:2px">Options</div>' +
-      row('Dries by', 'drying', [['sim', 'Sim clock'], ['real', 'Real clock']], o.drying, {
+      // an older mod has no such choice: no row for it
+      (typeof o.groundFor === 'string' ? row('Ground for', 'groundFor', [['real', 'Real time'], ['sim', 'Sim date']], o.groundFor, {
+        real: 'The real weather of the real time, whatever date your sim shows.',
+        sim: 'The real weather recorded for the date and time your sim shows.'
+      }) : '') +
+      row('Dries by', 'drying', [['sim', 'Sim clock'], ['real', 'Real clock']], o.drying, o.groundFor === 'sim' ? { sim: unused, real: unused } : {
         sim: 'Dries as time passes in your sim, by the weather of its time of day.',
         real: 'Dries by the real time and weather, whatever your sim clock shows.'
       }) +
@@ -153,15 +167,20 @@
   function now(s) {
     var known = typeof s.ground === 'number';
     var v = known ? s.ground : 0;
-    var place = s.airport ? 'Ground at ' + esc(s.airport) : 'In flight';
+    // with the ground set for the sim's date, the date it is worked out for is said (an older mod says nothing)
+    var date = s.groundMode === 'sim' && s.moment ? ', sim date ' + esc(String(s.moment).slice(0, 10) + ' ' + String(s.moment).slice(11, 16)) + ' UTC' : '';
+    var place = (s.airport ? 'Ground at ' + esc(s.airport) : 'In flight') + date;
     var rain = s.rain > 0 ? s.rain.toFixed(1) + ' mm/h' : 'none';
+    // a sim the mod does not know: the mod's own words (its reason line) under a heading that says so, and which sim it saw
+    var odd = s.state === 'sim not supported';
     return '<div style="display:flex;margin-bottom:14px">' +
       '<div style="' + CARD + 'width:210px;padding:12px;display:flex;flex-direction:column;align-items:center;justify-content:center">' + gauge(v, known) + '</div>' +
       '<div style="' + CARD + 'flex:1;min-width:0;margin-left:14px;padding:16px 24px 8px 24px">' +
       '<div style="font-size:18px;color:' + MUTED + '">' + place + '</div>' +
-      '<div style="font-size:38px;font-weight:700;margin:2px 0 6px 0">' + (known ? look(v, s.puddles) : 'Waiting') + '</div>' +
+      '<div style="font-size:38px;font-weight:700;margin:2px 0 6px 0">' + (known ? look(v, s.puddles) : odd ? 'Sim not recognised' : 'Waiting') + '</div>' +
       '<div style="font-size:19px;line-height:1.35;margin-bottom:14px">' + esc(s.reason) + '</div>' +
       '<div style="display:flex;flex-wrap:wrap">' +
+      (odd && s.sim ? chip('Your sim', simWords(s.sim), AMBER) : '') +
       chip('Should be', typeof s.want === 'number' ? s.want.toFixed(1) : '-') +
       chip('Rain in sim', rain, s.rain > 0 ? BLUE : '') +
       chip('Sim reads', s.simWet === 1 ? 'wet' : 'dry', s.simWet === 1 ? BLUE : '') +
@@ -221,10 +240,12 @@
     if (!s) {
       return header(pill('Not running', AMBER, '#3D2A0F')) +
         '<div style="' + CARD + 'padding:22px 26px;font-size:20px;line-height:1.55">' +
-        'Evaporate is not running on this PC.<br/>It starts with the sim. If it did not, run <b>evaporate-start.exe</b> in the mod\'s helper\\bin folder.</div>';
+        'Evaporate is not running on this PC.<br/>It starts with the sim. If it did not, run <b>evaporate-start.exe</b> in the mod\'s helper\\bin folder.' +
+        '<br/>It needs Node.js 24 or newer (nodejs.org). The last lines of <b>logs\\evaporate-run.log</b> in the mod\'s folder say why it did not start.</div>';
     }
     var running = s.state === 'running';
-    return header(running ? pill('Running', GREEN, '#0F3D2A') : pill(esc(s.state), AMBER, '#3D2A0F')) +
+    var state = esc(s.state);
+    return header(running ? pill('Running', GREEN, '#0F3D2A') : pill(state.charAt(0).toUpperCase() + state.slice(1), AMBER, '#3D2A0F')) +
       now(s) + flight(s, ui) + (s.options ? optionsCard(s.options) : '') + activity(s) +
       '<div style="font-size:13px;color:#5E7699;margin-top:8px">Weather: airport reports (Iowa State archive) and Open-Meteo.com</div>';
   }
@@ -382,7 +403,7 @@
     get compatibleAircraftModels() { return undefined; }
     getIsSearchable() { return true; }
     getIsFavoritable() { return true; }
-    getVersion() { return '1.0.0'; }
+    getVersion() { return '1.1.0'; }
     render() { return FSComponent.buildComponent(View, { bus: this.bus }); }
   }
 

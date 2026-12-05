@@ -1,0 +1,113 @@
+/**
+ * What the helper says about the sim's program, and what that means for Evaporate. The ground's record is found by the
+ * exact bytes of one build of the sim (see helper/src/groundctl.cs), so any other build is not supported until it has
+ * been looked at, even one with the same version number: the Microsoft Store copy is not built like the Steam copy.
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+
+/** What the helper says about the sim's program. */
+export interface SimBuild {
+  /**
+   * Where the program file is. It can hold the Windows user name, so it goes into the log file and into bug files (which
+   * are cleaned), never into the status the tablet reads: that page is open to every program on this PC.
+   */
+  path: string | null
+  /** The file version as Windows has it ("1,9,24,0" or "1.9.24.0"); null when it would not say. */
+  version: string | null
+  fileBytes: number | null
+  imageBytes: number | null
+  /** The time stamp in the program's header, as hex. */
+  stamp: string | null
+  /** The bytes (hex) found at the one spot the helper checks: they tell a near miss from a program that is quite different. */
+  codeAtKnownSpot: string | null
+}
+
+export interface SimInfo {
+  build: SimBuild
+  /** Whether the sim's code is the one the ground's record was found in. null: an older helper that does not say. */
+  supported: boolean | null
+}
+
+export type Edition = 'steam' | 'store' | 'other'
+
+/** What the tablet may know about the sim (no path). */
+export interface SimStatus {
+  version: string | null
+  edition: Edition
+  supported: boolean | null
+}
+
+/** The one build Evaporate has been shown to work with. */
+export const KNOWN_BUILD = { version: '1.9.24.0', edition: 'steam' as const }
+
+/**
+ * How many looks, ten seconds apart, must say the sim's program is not the one the mod knows before the mod says so: the
+ * program may still be loading when the mod first looks, and a wrong alarm on a sim that works would be worse than a minute's wait.
+ */
+export const UNSUPPORTED_AFTER = 6
+
+/** The number of looks in a row that found the sim's program unknown, after one more look. An older helper, which says nothing, never counts. */
+export const strangeLooks = (before: number, info: SimInfo | null): number => (info?.supported === false ? before + 1 : 0)
+
+const text = (x: unknown): string | null => (typeof x === 'string' && x.trim() !== '' ? x.trim() : null)
+const count = (x: unknown): number | null => (typeof x === 'number' && Number.isFinite(x) && x >= 0 ? x : null)
+
+/** The helper's `build` object as a SimBuild; null when it is not one, or says nothing at all (an older helper says nothing). */
+export function parseBuild(x: unknown): SimBuild | null {
+  if (typeof x !== 'object' || x === null) return null
+  const o = x as Record<string, unknown>
+  const b: SimBuild = { path: text(o.path), version: text(o.version), fileBytes: count(o.fileBytes), imageBytes: count(o.imageBytes), stamp: text(o.stamp), codeAtKnownSpot: text(o.codeAtKnownSpot) }
+  return Object.values(b).every((v) => v === null) ? null : b
+}
+
+/** "1,9,24,0" and "1.9.24.0" are the same version. */
+export const normalVersion = (v: string | null): string | null => (v === null ? null : v.replace(/\s*,\s*/g, '.').trim() || null)
+
+/** Which store the sim came from, by where its program lives (Steam keeps games in steamapps, the Microsoft Store and Xbox app elsewhere). */
+export function editionOf(file: string | null): Edition {
+  const p = (file ?? '').toLowerCase().replace(/\//g, '\\')
+  if (p.includes('\\steamapps\\')) return 'steam'
+  if (p.includes('\\windowsapps\\') || p.includes('\\xboxgames\\') || p.includes('microsoft.limitless')) return 'store'
+  return 'other'
+}
+
+export const editionWords = (e: Edition): string => (e === 'steam' ? 'Steam' : e === 'store' ? 'Microsoft Store or Xbox' : 'another store or folder')
+
+/** The sim in a few words: "version 1.9.24.0, Steam". */
+export const buildWords = (b: SimBuild): string => `version ${normalVersion(b.version) ?? 'unknown'}, ${editionWords(editionOf(b.path))}`
+
+/** What the tablet may know about the sim. */
+export const simStatus = (i: SimInfo): SimStatus => ({ version: normalVersion(i.build.version), edition: editionOf(i.build.path), supported: i.supported })
+
+/** Plain words, for the log and the tablet, about a sim Evaporate does not recognise. */
+export function unsupportedWords(i: SimInfo): string {
+  const version = normalVersion(i.build.version)
+  const edition = editionOf(i.build.path)
+  if (version === KNOWN_BUILD.version && edition === KNOWN_BUILD.edition) {
+    return `Evaporate does not recognise this copy of the sim, so it changes nothing, although its version (${KNOWN_BUILD.version}, Steam) is the one it knows. Please send a bug report: the mod's page says how.`
+  }
+  const sameNumber = version === KNOWN_BUILD.version ? ': the same number from another store can still be a different program' : ''
+  return `Evaporate does not recognise this copy of the sim, so it changes nothing. Yours is ${buildWords(i.build)}. Evaporate knows only version ${KNOWN_BUILD.version} from Steam${sameNumber}. The mod's page says how to help.`
+}
+
+/** Keeps what the helper said about the sim, for bug files (logs/sim-build.json). */
+export function writeSimBuild(file: string, info: SimInfo, now = new Date()): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, `${JSON.stringify({ when: now.toISOString(), supported: info.supported, edition: editionOf(info.build.path), build: info.build }, null, 2)}\n`)
+}
+
+/** The lines a bug file shows about the sim, from what writeSimBuild kept (anything else gives "not recorded"). */
+export function simBuildEntries(raw: unknown): Record<string, string> {
+  const o = typeof raw === 'object' && raw !== null ? (raw as { when?: unknown; supported?: unknown; build?: unknown }) : {}
+  const build = parseBuild(o.build)
+  if (!build) return { Sim: 'not recorded (the mod has not reached the sim on this PC)' }
+  const check = o.supported === true ? 'matches what Evaporate knows' : o.supported === false ? 'does NOT match what Evaporate knows' : 'not reported (older helper)'
+  const program = [build.path ?? 'unknown place', build.fileBytes === null ? '' : `${build.fileBytes} bytes`, build.imageBytes === null ? '' : `${build.imageBytes} bytes in memory`, build.stamp ? `stamp ${build.stamp}` : ''].filter(Boolean).join(', ')
+  return {
+    Sim: `${buildWords(build)}; the sim's code ${check}`,
+    'Sim program': program,
+    'Bytes at the checked spot': build.codeAtKnownSpot ?? 'not read',
+    'Sim seen at': typeof o.when === 'string' ? o.when : 'unknown'
+  }
+}

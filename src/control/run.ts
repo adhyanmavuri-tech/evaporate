@@ -3,14 +3,16 @@
  * on, near or flying to, and sets the sim's ground to that directly: no rain, no Developer Mode. Real rain in the sim
  * is left to the sim and then held and dried by the weather. When it stops, the sim gets its own settings back.
  *
- *   node src/control/run.ts [--simbrief NAME] [--service] [--clock sim|real] [--seconds N] [--show VALUE (testing: this airport's ground)]
+ *   node src/control/run.ts [--simbrief NAME] [--service] [--ground real|sim] [--clock sim|real] [--seconds N] [--show VALUE (testing: this airport's ground)]
  *
  * --service is how the sim starts it: it waits for the sim and the flight instead of giving up.
  * The ground is set from the real weather of the real time (whatever time the sim shows). After that it dries by the
  * time passing in the sim ("dryingClock": "sim", the default) or by the real time ("dryingClock": "real").
- * settings.json (kept on this PC): { "simbrief": "NAME or Pilot ID", "dryingClock": "sim", "dryingSpeed": "normal",
- * "puddleLook": "damp", "uploadUrl": "", "reportsRepo": "" }. The tablet app changes simbrief, dryingClock, dryingSpeed
- * and puddleLook while this runs (see keeper.ts) and the file keeps them for the next start.
+ * With "groundFor": "sim" (the tablet's "Ground for: Sim date") it is set instead for the date and time the sim shows, from
+ * the real weather recorded then, and follows the sim's clock from there ("dryingClock" is then not used).
+ * settings.json (kept on this PC): { "simbrief": "NAME or Pilot ID", "groundFor": "real", "dryingClock": "sim",
+ * "dryingSpeed": "normal", "puddleLook": "damp", "uploadUrl": "", "reportsRepo": "" }. The tablet app changes simbrief,
+ * groundFor, dryingClock, dryingSpeed and puddleLook while this runs (see keeper.ts) and the file keeps them for the next start.
  * reportsRepo: a folder linked to your own GitHub repository; each flight's log, and a bug file if the mod fails, go
  * there with personal details taken out (see reports.ts).
  */
@@ -27,11 +29,13 @@ import { gatherBug, scrubber, share } from '../reports.ts'
 import { checkPlan, parseSimbrief, planProblem, simbriefUrl, type Plan } from '../simbrief.ts'
 import type { AirportRef } from '../types.ts'
 import { ASPHALT, BIG_PUDDLE_MIN, CONCRETE, MOD_MODEL, type Surface } from '../wetness.ts'
-import { choicesFromSettings, speedParams, type Choices, type DryingSpeed, type HeldLook, type PuddleLook } from './choices.ts'
-import { carriedTarget, decide, decideHeld, decidePaused, dryingMoment, firstSet, followable, followClock, groundValue, isRain, lookupStale, NO_RAIN, rainPlace, rememberRain, SIM_DEFAULTS, targetAt, wasWiped, waterValue, type Decision, type DryingClock, type RainMemory, type Reading, type Settings, type Target } from './controller.ts'
+import { choicesFromSettings, speedParams, type Choices, type DryingSpeed, type GroundFor, type HeldLook, type PuddleLook } from './choices.ts'
+import { carriedTarget, clockWords, decide, decideHeld, decidePaused, firstSet, followable, followClock, groundMoment, groundValue, isRain, lookupStale, NO_RAIN, rainPlace, rememberRain, SIM_DATE_MAX_OFFSET_HOURS, SIM_DEFAULTS, targetAt, wasWiped, waterValue, type Decision, type DryingClock, type RainMemory, type Reading, type Settings, type Target } from './controller.ts'
 import { startEngine, type Engine } from './engine.ts'
 import { FlightLog } from './flightlog.ts'
 import { createKeeper } from './keeper.ts'
+import { buildWords, simStatus, strangeLooks, UNSUPPORTED_AFTER, unsupportedWords, writeSimBuild } from './simbuild.ts'
+import { communityFolder } from './simfolder.ts'
 import { connectSim, type SimLink } from './simlink.ts'
 import { newStatus, serveStatus, STATUS_PORT } from './status.ts'
 
@@ -53,11 +57,12 @@ const service = args.includes('--service')
 const runSeconds = Number(value('--seconds') ?? Infinity)
 const showValue = value('--show') === undefined ? undefined : Number(value('--show'))
 /**
- * What the pilot has chosen (see choices.ts): the clock the ground dries by (sim time unless chosen otherwise), how big
- * puddles look, how fast it dries, on or off, and a held look. The first three come from settings.json (or --clock) and
- * are kept there; the tablet changes them while the mod runs.
+ * What the pilot has chosen (see choices.ts): what the ground is set for (the real time unless chosen otherwise), the clock
+ * it dries by (sim time unless chosen otherwise), how big puddles look, how fast it dries, on or off, and a held look. The
+ * first four come from settings.json (or --ground and --clock) and are kept there; the tablet changes them while the mod runs.
  */
 const choices: Choices = choicesFromSettings(settings)
+if (value('--ground') !== undefined) choices.groundFor = value('--ground') === 'sim' ? 'sim' : 'real'
 if (value('--clock') !== undefined) choices.drying = value('--clock') === 'real' ? 'real' : 'sim'
 
 const status = newStatus()
@@ -90,12 +95,28 @@ const keeper = createKeeper({
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
-/** A gap between two clocks, in plain words. */
-const gapWords = (ms: number): string => {
-  const hours = Math.abs(ms) / 3_600_000
-  return hours >= 48 ? `${Math.round(hours / 24)} days` : `${hours.toFixed(1)} hours`
+const community = communityFolder()
+
+/**
+ * What the helper says about the sim's program: the tablet gets the version and the store (never the program's place, which
+ * can hold the Windows user name: that page is open to every program on this PC), the log gets one plain line, and
+ * logs/sim-build.json keeps all of it for a bug file.
+ */
+let simSeen = ''
+function noteSim(engine: Engine): void {
+  const info = engine.sim
+  if (!info) return
+  status.sim = simStatus(info)
+  const key = JSON.stringify(info)
+  if (key === simSeen) return
+  if (simSeen === '') say(`The sim is ${buildWords(info.build)}.`)
+  simSeen = key
+  try {
+    writeSimBuild(path.join(root, 'logs', 'sim-build.json'), info)
+  } catch {
+    // the note is only for a bug file: the mod does not stop for it
+  }
 }
-const community = path.join(process.env.APPDATA ?? '', 'Microsoft Flight Simulator 2024', 'Packages', 'Community')
 
 // Only the copy the sim itself starts (--service) sends anything: a test or a run by hand never publishes.
 
@@ -130,9 +151,16 @@ const modelFor = (surface: Surface, speed: DryingSpeed) => ({ ...MOD_MODEL, surf
 /**
  * The ground at an airport from its own weather, as values the controller can follow. With a `weatherClock` the values after
  * the moment the ground was set follow the weather of the sim's time of day (see weatherByClock), on the same timeline.
+ * `mode` "sim": `atMs` is the sim's own date and time, which may be years ago: the weather then comes from the archives.
  */
-async function targetFor(airport: AirportRef, atMs: number, kind: Target['kind'], surface: Surface, weatherClock: DryingClock | null, how: { speed: DryingSpeed; puddles: PuddleLook }): Promise<{ target: Target | null; recipe: Recipe; puddles: Target['points'] }> {
-  const recipe = await recipeFor(airport.icao, atMs, deps, { airport, role: kind === 'arrival' ? 'destination' : 'departure', ground: modelFor(surface, how.speed), weatherClock })
+async function targetFor(airport: AirportRef, atMs: number, kind: Target['kind'], surface: Surface, weatherClock: DryingClock | null, how: { speed: DryingSpeed; puddles: PuddleLook }, mode: GroundFor): Promise<{ target: Target | null; recipe: Recipe; puddles: Target['points'] }> {
+  const recipe = await recipeFor(airport.icao, atMs, deps, {
+    airport,
+    role: kind === 'arrival' ? 'destination' : 'departure',
+    ground: modelFor(surface, how.speed),
+    weatherClock,
+    ...(mode === 'sim' ? { maxClockOffsetHours: SIM_DATE_MAX_OFFSET_HOURS } : {})
+  })
   const leg = recipe.legs[0]
   if (recipe.status !== 'ok' || !leg) return { target: null, recipe, puddles: [] }
   // `how` is what the pilot chose for the drying speed (in the model above) and for the look of the big puddles (in the values)
@@ -160,11 +188,16 @@ interface Looked {
   busy: boolean
   /** The weather clock the look-up was made with (see weatherClockKey): when it changes the points are no longer right. */
   weather: string
-  /** The drying speed and big-puddle look the look-up was made with: when the pilot changes either, the points are no longer right. */
+  /** The drying speed, big-puddle look and what the ground is set for that the look-up was made with: when the pilot changes any, the points are no longer right. */
   options: string
+  /** What the look-up was made for: the real time, or the sim's own date and time. */
+  mode: GroundFor
   /** The share of the big puddles' depth left at that airport over the same moments as the target's points (empty: none). */
   puddles: Target['points']
 }
+
+/** What the tablet says under "Waiting" while no flight is loaded. */
+const WAITING_FOR_FLIGHT = 'Waiting for a flight to load.'
 
 /** Stopping because the sim was not there, or closed, is not a fault of the mod: it makes no bug file. */
 class GaveUp extends Error {}
@@ -211,14 +244,32 @@ async function main(): Promise<void> {
   let flight: FlightLog | null = null
   try {
     status.state = 'waiting for the sim'
+    status.reason = 'Waiting for the sim to start.'
     sim = await patiently(connectSim, 'Waiting for the sim', () => stop)
     void sim.closed.then(end)
     engine = await patiently(startEngine, 'Waiting to reach the sim\'s settings', () => stop)
+    noteSim(engine)
     status.state = 'waiting for a flight'
+    status.reason = WAITING_FOR_FLIGHT
+    // how many looks in a row found the sim's program to be one the mod does not know
+    let strange = 0
     for (let tries = 0; (await engine.ground()) === null; tries++) {
+      noteSim(engine)
+      const info = engine.sim
+      strange = strangeLooks(strange, info)
       if (tries === 0) say('Waiting for a flight to load (the sim\'s ground record is not there yet). If this stays after your flight has loaded, this sim version is not supported, and nothing is changed.')
+      if (info && strange >= UNSUPPORTED_AFTER) {
+        // the tablet says so in words (an older tablet shows the reason line too), and the mod stays, changing nothing, until the sim
+        // closes, so the page never just says "not running"
+        if (status.state !== 'sim not supported') say(unsupportedWords(info))
+        status.state = 'sim not supported'
+        status.reason = unsupportedWords(info)
+      } else if (status.state === 'sim not supported') {
+        status.state = 'waiting for a flight'
+        status.reason = WAITING_FOR_FLIGHT
+      }
       if (stop || (!service && tries >= 2)) {
-        say('I cannot find the sim\'s ground record (a different sim version?), so I have changed nothing.')
+        if (!stop) say(info?.supported === false ? unsupportedWords(info) : 'I cannot find the sim\'s ground record (a different sim version?), so I have changed nothing.')
         return
       }
       await sleep(10_000)
@@ -256,31 +307,35 @@ async function run(sim: SimLink, engine: Engine, flight: FlightLog, stopped: () 
    * once when the time in the sim jumps. The ground is worked out for `when`, the time in the sim (see groundMoment),
    * from the weather that has actually happened there.
    */
-  const lookUp = (slot: 'here' | 'arrival', airport: AirportRef, surface: Surface, when: number, weatherClock: DryingClock | null): Looked => {
+  const lookUp = (slot: 'here' | 'arrival', airport: AirportRef, surface: Surface, when: number, weatherClock: DryingClock | null, mode: GroundFor): Looked => {
     const l = looked.get(slot)
     const weather = weatherClockKey(weatherClock)
-    // what the pilot chose for the drying speed and the look of the big puddles: a change makes the points wrong at once
+    // what the pilot chose for the drying speed and the look of the big puddles, and what the ground is set for (the real
+    // time or the sim's date): a change makes the points wrong at once
     const how = { speed: choices.speed, puddles: choices.puddles }
-    const options = `${how.speed}|${how.puddles}`
+    const options = `${how.speed}|${how.puddles}|${mode}`
     // a changed weather clock (the sim's time was set to another hour) makes the points wrong, but not more than one look-up in 20 seconds
     const clockChanged = l !== undefined && l.weather !== weather && Date.now() - l.at >= 20_000
     const optionsChanged = l !== undefined && l.options !== options
     if (l && l.icao === airport.icao && (l.busy || (!clockChanged && !optionsChanged && !lookupStale(Date.now() - l.at, l.target?.points ?? null, when)))) return l
     const atMs = when
-    // what is already known about this airport, from this role or the other, serves until the new look-up is in
-    const same = l?.icao === airport.icao ? l : [...looked.values()].find((x) => x.icao === airport.icao && x.target !== null)
+    // what is already known about this airport, from this role or the other, serves until the new look-up is in (only what was
+    // made for the same moment: the ground of the real time is not the ground of the sim's date)
+    const same = l?.icao === airport.icao && l.mode === mode ? l : [...looked.values()].find((x) => x.icao === airport.icao && x.target !== null && x.mode === mode)
     const target = carriedTarget(same ? [same] : [], airport.icao, slot)
-    const entry: Looked = { icao: airport.icao, at: Date.now(), target, dryingMmH: same?.dryingMmH, busy: true, weather, options, puddles: same?.puddles ?? [] }
+    const entry: Looked = { icao: airport.icao, at: Date.now(), target, dryingMmH: same?.dryingMmH, busy: true, weather, options, mode, puddles: same?.puddles ?? [] }
     looked.set(slot, entry)
-    say(`Looking up the weather of the last days at ${airport.icao} ...`)
-    targetFor(airport, atMs, slot, surface, weatherClock, how)
+    say(mode === 'sim' ? `Looking up the weather of the days before your sim's date (${new Date(atMs).toISOString().slice(0, 16).replace('T', ' ')} UTC) at ${airport.icao} ...` : `Looking up the weather of the last days at ${airport.icao} ...`)
+    targetFor(airport, atMs, slot, surface, weatherClock, how, mode)
       .then(({ target, recipe, puddles }) => {
         entry.target = target
         entry.puddles = puddles
         entry.dryingMmH = recipe.legs[0]?.ground.dryingMmPerHour
         say(describe(recipe))
-        // one plain line when a weather service did not answer and something else covered for it
-        const outage = recipe.messages.some((m) => /could not (be )?reach|used the|backup/i.test(m))
+        // one plain line when a weather service did not answer and something else covered for it (not for a sim date more than
+        // three weeks back: the official service keeps only the last weeks, so the archive answering is the normal way there)
+        const archiveOnly = mode === 'sim' && atMs < Date.now() - 21 * 86_400_000
+        const outage = !archiveOnly && recipe.messages.some((m) => /could not (be )?reach|used the|backup/i.test(m))
         if (outage && !told.has(airport.icao)) say(`${airport.icao}: a weather service did not answer, so I used the backup sources.`)
         if (outage) told.add(airport.icao)
         else told.delete(airport.icao)
@@ -306,9 +361,11 @@ async function run(sim: SimLink, engine: Engine, flight: FlightLog, stopped: () 
   let given: number | null = null
   let lastSimMs: number | null = null
   let lastReason = ''
-  /** Where the drying clock starts (see dryingMoment), and whether the sim's clock has been said to be apart from the real one. */
+  /** Where the drying clock starts (see dryingMoment), and what has last been said about the sim's clock being apart from the real one (see clockWords). */
   let clock: DryingClock | null = null
-  let clockApart = false
+  let lastClockKey = 'false|real|false'
+  /** What the ground was set for on the last pass, the real time or the sim's date: a change sets the ground again at once. */
+  let lastMode: GroundFor | null = null
   let lastSaid = 0
   let lastSample = 0
   // what the sim's own rain has left on the ground, and where
@@ -328,6 +385,7 @@ async function run(sim: SimLink, engine: Engine, flight: FlightLog, stopped: () 
     const current = await engine.ground()
     if (current === null) {
       status.state = 'waiting for a flight'
+      status.reason = WAITING_FOR_FLIGHT
       continue
     }
     status.state = choices.power === 'off' ? 'paused' : 'running'
@@ -411,18 +469,32 @@ async function run(sim: SimLink, engine: Engine, flight: FlightLog, stopped: () 
         rain = NO_RAIN
       }
     }
-    const when = dryingMoment(choices.drying, clock, r.simMs, Date.now())
+    // the moment the ground is worked out for: the real time (the default) or the date and time the sim shows
+    let moment = groundMoment(choices.groundFor, choices.drying, clock, r.simMs, Date.now())
+    // a change of what it is set for (the pilot's switch, or a sim date with no weather to follow) sets the ground again at once
+    if (moment.mode !== lastMode) {
+      if (lastMode !== null) {
+        setFor = null
+        clock = null
+        moment = groundMoment(choices.groundFor, choices.drying, clock, r.simMs, Date.now())
+      }
+      lastMode = moment.mode
+    }
+    const when = moment.ms
     const offMs = r.simMs - Date.now()
-    const apart = Math.abs(offMs) > 10 * 60_000
+    const clockKey = `${Math.abs(offMs) > 10 * 60_000}|${moment.mode}|${moment.fellBack}`
     // the menu gives nonsense readings: nothing is said about them
-    if (r.aglFt > -1000 && r.aglFt < 100_000 && apart !== clockApart) {
-      clockApart = apart
-      if (apart) say(`The time in your sim is ${gapWords(offMs)} ${offMs < 0 ? 'behind' : 'ahead of'} the real time. The ground is set for the real time, and then ${choices.drying === 'sim' ? 'dries as time passes in your sim, by the weather of the time of day your sim shows' : 'dries by the real time and weather'}.`)
+    if (r.aglFt > -1000 && r.aglFt < 100_000 && clockKey !== lastClockKey) {
+      lastClockKey = clockKey
+      const words = clockWords(offMs, moment, choices.drying)
+      if (words) say(words)
     }
     let target: Target | null = null
+    // a destination's ground is worked out for now: the real time, or (with the sim's date) the sim's clock
+    const arrivalMs = moment.mode === 'sim' ? r.simMs : Date.now()
     if (control === 'auto') {
-      if (near) target = lookUp('here', near.airport, surface, when, choices.drying === 'sim' ? clock : null).target
-      else if (plan) target = lookUp('arrival', plan.destination, ASPHALT, Date.now(), null).target
+      if (near) target = lookUp('here', near.airport, surface, when, moment.mode === 'real' && choices.drying === 'sim' ? clock : null, moment.mode).target
+      else if (plan) target = lookUp('arrival', plan.destination, ASPHALT, arrivalMs, null, moment.mode).target
     }
     if (target?.kind === 'arrival' && plan) target = { ...target, toGoKm: distanceKm(r, plan.destination), fromStartKm: distanceKm(r, plan.origin) }
     // testing only: pretend the airport here should have this value
@@ -441,7 +513,7 @@ async function run(sim: SimLink, engine: Engine, flight: FlightLog, stopped: () 
     let d: Decision
     if (control === 'paused') d = decidePaused()
     else if (control === 'held') d = decideHeld(choices.look as HeldLook, current)
-    else d = decide({ ...r, simMs: target?.kind === 'arrival' ? Date.now() : when }, current, target, { dt, first, simGround: waterValue(rain.water, choices.puddles) })
+    else d = decide({ ...r, simMs: target?.kind === 'arrival' ? arrivalMs : when }, current, target, { dt, first, simGround: waterValue(rain.water, choices.puddles) })
     if (d.settings.wet !== applied.wet || d.settings.dry !== applied.dry) {
       await engine.set(d.settings)
       applied = d.settings
@@ -467,6 +539,8 @@ async function run(sim: SimLink, engine: Engine, flight: FlightLog, stopped: () 
       // nothing to tell when the pilot chose to ignore the big puddles
       puddles: choices.puddles !== 'off' && left >= BIG_PUDDLE_MIN ? Math.round(left * 100) / 100 : null,
       drying: choices.drying,
+      groundMode: moment.mode,
+      moment: moment.mode === 'sim' ? new Date(when).toISOString() : null,
       options: { ...choices },
       departure: plan?.origin.icao ?? null,
       destination: plan?.destination.icao ?? null,

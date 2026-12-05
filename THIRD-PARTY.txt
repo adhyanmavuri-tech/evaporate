@@ -4,5 +4,6 @@ Libraries that come with Evaporate, each under its own licence (see its folder i
 - debug 4.4.3, MIT
 - ms 2.1.3, MIT
 - ini 2.0.0, ISC
+- Node.js v24.18.0, MIT, https://nodejs.org (the copy in the node folder, with its licence beside it)
 
 Airport positions: OurAirports (public domain).
