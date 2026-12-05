@@ -24,13 +24,19 @@ const EMPTY = [
 /** The list without our entry. */
 export const withoutEntry = (xml: string): string => xml.replace(OURS, '')
 
-/** The list with exactly one entry of ours, starting the program at this path. A missing list is made. */
-export function withEntry(xml: string | null, program: string): string {
+/**
+ * The list with exactly one entry of ours, starting the program at this path (with this command line, when there is one:
+ * the sim passes it on as it is, so a path with spaces in it needs its own quotes). A missing list is made.
+ */
+export function withEntry(xml: string | null, program: string, commandLine?: string): string {
   const base = withoutEntry(xml ?? EMPTY)
   const end = base.lastIndexOf('</SimBase.Document>')
   if (end < 0) throw new Error('exe.xml is not the kind of file I know, so I did not change it')
   const nl = base.includes('\r\n') ? '\r\n' : '\n'
-  const entry = ['  <Launch.Addon>', `    <Name>${NAME}</Name>`, '    <Disabled>False</Disabled>', `    <Path>${escape(program)}</Path>`, '  </Launch.Addon>', ''].join(nl)
+  const lines = ['  <Launch.Addon>', `    <Name>${NAME}</Name>`, '    <Disabled>False</Disabled>', `    <Path>${escape(program)}</Path>`]
+  // the same way other programs write theirs: the command line, and no window of its own
+  if (commandLine !== undefined) lines.push(`    <CommandLine>${escape(commandLine)}</CommandLine>`, '    <NewConsole>False</NewConsole>')
+  const entry = [...lines, '  </Launch.Addon>', ''].join(nl)
   const before = base.slice(0, end)
   return `${before}${before.endsWith('\n') ? '' : nl}${entry}${base.slice(end)}`
 }

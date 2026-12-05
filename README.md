@@ -21,8 +21,10 @@ To see which sim you have: in Steam, right-click the game, then Manage, then Bro
 
 1. Unzip this folder somewhere it can stay (not inside the sim's folders).
 2. Close the sim.
-3. Double-click **install.bat**. It builds two small helper programs with the compiler built into Windows, adds the tablet app to the sim, and adds one line to the sim's startup list (`exe.xml`, saved first as `exe.xml.before-evaporate`). It asks for your SimBrief name or Pilot ID, which is optional (you can also enter it later in the tablet app).
-4. Start the sim. Evaporate starts with it; the tablet in the cockpit has an Evaporate app that shows what the ground is set to and why, and has options (see below). Everything it does is also written to `logs/evaporate-run.log`.
+3. Double-click **install.bat**. It builds one small helper program, `groundctl.exe`, from the source in `helper\src` with the compiler built into Windows, adds the tablet app to the sim, and adds one entry to the sim's startup list (`exe.xml`, saved first as `exe.xml.before-evaporate`). The entry runs the Node.js from the `node` folder on `tools\launch.cjs`, a short text script that starts Evaporate in the background. It asks for your SimBrief name or Pilot ID, which is optional (you can also enter it later in the tablet app).
+4. Start the sim. Evaporate starts with it (a black window may flash for a moment as it starts, and closes by itself); the tablet in the cockpit has an Evaporate app that shows what the ground is set to and why, and has options (see below). Everything it does is also written to `logs/evaporate-run.log`.
+
+**Updating from an older version.** Close the sim, unzip the new version over the old folder (your `settings.json` stays there) and run **install.bat** again. Version 1.1.1 takes out the starter program `evaporate-start.exe` that version 1.1.0 built. If Windows says a file is in use, restart the PC and try again.
 
 ## The tablet app
 
@@ -63,7 +65,9 @@ On the flight plan card, **SimBrief name or ID** is where you enter your SimBrie
 3. It saves a file in the `logs\bugs` folder and shows one line about your sim: its version, and whether it is the Steam or the Microsoft Store copy. Your Windows user name, computer name and e-mail addresses are taken out of the file.
 4. Send that file to the author, from the page where you got the mod. If you cannot attach it, paste the line about your sim into your comment.
 
-**The tablet says "Not running".** Evaporate starts with the sim. Open `logs\evaporate-run.log` in this folder: its last lines say whether the start worked, or why it did not (if you deleted the `node` folder, it needs a Node.js 24 or newer installed on your PC). If the file is not there, close the sim and run **install.bat** again.
+**The tablet says "Not running".** Evaporate starts with the sim. Double-click **start-evaporate.bat** in this folder to start it by hand (it does nothing when Evaporate is already running). Then open `logs\evaporate-run.log` in this folder: its last lines say whether the start worked, or why it did not (if you deleted the `node` folder, it needs a Node.js 24 or newer installed on your PC). If the file is not there, close the sim and run **install.bat** again.
+
+**An antivirus program warns about a file, or blocks it.** Version 1.1.0 built a small starter program, `evaporate-start.exe`, on your PC, and one antivirus program (Bitdefender) wrongly flagged it. Version 1.1.1 has no starter program: update as described under Install. `install.bat` still builds one helper program, `groundctl.exe` (in `helper\bin`), because something has to write the ground into the sim's memory, and a security program may distrust a program that does that, or one it has never seen. You can read what it does: its source is `helper\src\groundctl.cs` in this folder, and the rest of Evaporate is text files you can open too (apart from Node.js itself, in the `node` folder). Whether to allow it is your call. If your antivirus warns about a file, please tell the author which program and which file, from the page where you got the mod.
 
 Any other problem: use the same bug-report.bat and send the file it makes.
 

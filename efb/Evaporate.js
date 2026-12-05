@@ -170,7 +170,8 @@
     // with the ground set for the sim's date, the date it is worked out for is said (an older mod says nothing)
     var date = s.groundMode === 'sim' && s.moment ? ', sim date ' + esc(String(s.moment).slice(0, 10) + ' ' + String(s.moment).slice(11, 16)) + ' UTC' : '';
     var place = (s.airport ? 'Ground at ' + esc(s.airport) : 'In flight') + date;
-    var rain = s.rain > 0 ? s.rain.toFixed(1) + ' mm/h' : 'none';
+    // until the mod has found the sim's ground it reads nothing from the sim, so "none" and "dry" would only be a guess: a dash then
+    var rain = !known ? '-' : s.rain > 0 ? s.rain.toFixed(1) + ' mm/h' : 'none';
     // a sim the mod does not know: the mod's own words (its reason line) under a heading that says so, and which sim it saw
     var odd = s.state === 'sim not supported';
     return '<div style="display:flex;margin-bottom:14px">' +
@@ -182,8 +183,8 @@
       '<div style="display:flex;flex-wrap:wrap">' +
       (odd && s.sim ? chip('Your sim', simWords(s.sim), AMBER) : '') +
       chip('Should be', typeof s.want === 'number' ? s.want.toFixed(1) : '-') +
-      chip('Rain in sim', rain, s.rain > 0 ? BLUE : '') +
-      chip('Sim reads', s.simWet === 1 ? 'wet' : 'dry', s.simWet === 1 ? BLUE : '') +
+      chip('Rain in sim', rain, known && s.rain > 0 ? BLUE : '') +
+      chip('Sim reads', !known ? '-' : s.simWet === 1 ? 'wet' : 'dry', known && s.simWet === 1 ? BLUE : '') +
       (typeof s.puddles === 'number' ? chip('Big puddles', Math.round(s.puddles * 100) + '% left', BLUE) : '') +
       '</div></div></div>';
   }
@@ -240,7 +241,7 @@
     if (!s) {
       return header(pill('Not running', AMBER, '#3D2A0F')) +
         '<div style="' + CARD + 'padding:22px 26px;font-size:20px;line-height:1.55">' +
-        'Evaporate is not running on this PC.<br/>It starts with the sim. If it did not, run <b>evaporate-start.exe</b> in the mod\'s helper\\bin folder.' +
+        'Evaporate is not running on this PC.<br/>It starts with the sim. If it did not, double-click <b>start-evaporate.bat</b> in the mod\'s folder.' +
         '<br/>It needs Node.js 24 or newer (nodejs.org). The last lines of <b>logs\\evaporate-run.log</b> in the mod\'s folder say why it did not start.</div>';
     }
     var running = s.state === 'running';
@@ -403,7 +404,7 @@
     get compatibleAircraftModels() { return undefined; }
     getIsSearchable() { return true; }
     getIsFavoritable() { return true; }
-    getVersion() { return '1.1.0'; }
+    getVersion() { return '1.1.1'; }
     render() { return FSComponent.buildComponent(View, { bus: this.bus }); }
   }
 

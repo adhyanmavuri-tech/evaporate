@@ -1,6 +1,6 @@
 // Installs or removes Evaporate for the sim: node tools/setup.ts install | uninstall   (install.bat, uninstall.bat)
-// Install: builds the two helper programs with the compiler built into Windows, copies the tablet app into the sim's
-// Community folder and adds one entry to the sim's startup list (exe.xml, saved first as exe.xml.before-evaporate).
+// Install: builds the helper program (groundctl.exe) with the compiler built into Windows, copies the tablet app into the
+// sim's Community folder and adds one entry to the sim's startup list (exe.xml, saved first as exe.xml.before-evaporate).
 // Uninstall takes the entry and the tablet app out again, leaving the sim's files as they were. The sim must be closed
 // for both (closing it also forgets everything the mod changed in its memory).
 // EVAPORATE_SIM_DIR points at another sim settings folder (used to try this without touching the real one).
@@ -55,11 +55,11 @@ function save(file: string, text: string, encoding: 'utf8' | 'latin1'): void {
   fs.writeFileSync(file, text, encoding)
 }
 
-function build(output: string, source: string, ...more: string[]): void {
+function build(output: string, sources: string[], ...more: string[]): void {
   const compiler = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
   if (!fs.existsSync(compiler)) stop(`The Windows compiler is not at ${compiler}.`)
   fs.mkdirSync(path.join(root, 'helper', 'bin'), { recursive: true })
-  execFileSync(compiler, ['/nologo', '/optimize', ...more, `/out:${path.join('helper', 'bin', output)}`, path.join('helper', 'src', source)], { cwd: root, stdio: 'inherit' })
+  execFileSync(compiler, ['/nologo', '/optimize', ...more, `/out:${path.join('helper', 'bin', output)}`, ...sources.map((s) => path.join('helper', 'src', s))], { cwd: root, stdio: 'inherit' })
 }
 
 async function askSimbrief(): Promise<void> {
@@ -85,12 +85,20 @@ const tablet = path.join(community, 'evaporate-efb')
 
 if (action === 'install') {
   // everything that can fail comes before the first change to the sim
-  const starter = path.join(root, 'helper', 'bin', 'evaporate-start.exe')
-  if (!fitsList(starter, list.encoding)) stop('This folder\'s path has letters the sim\'s startup list cannot hold, so I changed nothing. Move the folder to a path with plain letters (for example C:\\Evaporate) and run this again.')
-  const added = withEntry(list.text, starter)
-  say('Building the two helper programs...')
-  build('groundctl.exe', 'groundctl.cs', '/platform:x64')
-  build('evaporate-start.exe', 'start.cs', '/target:winexe')
+  // The sim starts Evaporate's own Node.js (the one running this) on a small text script, tools\launch.cjs: there is no
+  // starter program to build. (Version 1.1.0 built one, evaporate-start.exe, and one antivirus program flagged it by mistake.)
+  const node = process.execPath
+  const launcher = path.join(root, 'tools', 'launch.cjs')
+  if (!fitsList(node, list.encoding) || !fitsList(launcher, list.encoding)) stop('This folder\'s path has letters the sim\'s startup list cannot hold, so I changed nothing. Move the folder to a path with plain letters (for example C:\\Evaporate) and run this again.')
+  const added = withEntry(list.text, node, `"${launcher}"`)
+  say('Building the helper program...')
+  build('groundctl.exe', ['groundctl.cs', 'identity.cs'], '/platform:x64')
+  // the starter of version 1.1.0 is not used any more
+  try {
+    fs.rmSync(path.join(root, 'helper', 'bin', 'evaporate-start.exe'), { force: true })
+  } catch {
+    // in use, or held by an antivirus program: it does no harm there
+  }
   await askSimbrief()
   say('Adding the tablet app...')
   execFileSync(process.execPath, [path.join(root, 'tools', 'install-efb.mjs'), community], { stdio: 'inherit' })
