@@ -28,7 +28,7 @@ if (settings.reportsRepo) {
   const local = path.join(root, 'logs', file.to)
   fs.mkdirSync(path.dirname(local), { recursive: true })
   fs.writeFileSync(local, clean(file.text))
-  // the scan tool (scan-sim.bat) is held back for 1.2.0, so a scan is only put in when its file is there
+  // a scan (scan-sim.bat) is only put in when its file is there
   const scanned = fs.existsSync(path.join(root, 'logs', 'sim-scan.txt'))
   console.log(
     `Saved ${local}\nYour Windows user name, computer name and e-mail addresses are taken out of it. Send it to the author, from the page where you got the mod.\nWhat the mod saw of your sim: ${clean(simLines(root).Sim ?? 'nothing')}${scanned ? '\nIt includes the scan of your sim (logs\\sim-scan.txt).' : ''}`

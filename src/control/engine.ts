@@ -29,8 +29,12 @@ interface Reply {
   ok: boolean
   error?: string
   ground?: { records: number; target: number; current: number } | null
-  /** Whether the sim's code is the one the ground's record was found in. */
-  supported?: boolean
+  /** Whether the ground can be written: true, false, or null while the helper has found the sim's ground code and waits for the ground's record. */
+  supported?: boolean | null
+  /** The ground was found by searching this sim's code, not by the bytes Evaporate knows. */
+  found?: boolean
+  /** What is missing while the ground is not found yet. */
+  note?: string
   /** The sim's program (see simbuild.ts). */
   build?: unknown
 }
@@ -74,7 +78,11 @@ export async function startEngine(exe = path.join(root, 'helper', 'bin', 'ground
   let sim: SimInfo | null = null
   const learn = (r: Reply): void => {
     const build = parseBuild(r.build)
-    if (build) sim = { build, supported: typeof r.supported === 'boolean' ? r.supported : null }
+    if (build) {
+      sim = { build, supported: typeof r.supported === 'boolean' ? r.supported : null }
+      if (r.found === true) sim.found = true
+      if (typeof r.note === 'string' && r.note.trim() !== '') sim.note = r.note.trim()
+    }
   }
   const send = async (command: string): Promise<Reply> => {
     if (!alive) throw new Error('the engine is not running')

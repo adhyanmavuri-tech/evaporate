@@ -34,7 +34,7 @@ import { carriedTarget, clockWords, decide, decideHeld, decidePaused, firstSet, 
 import { startEngine, type Engine } from './engine.ts'
 import { FlightLog } from './flightlog.ts'
 import { createKeeper } from './keeper.ts'
-import { buildWords, simStatus, strangeLooks, UNSUPPORTED_AFTER, unsupportedWords, writeSimBuild } from './simbuild.ts'
+import { buildWords, foundWords, searchingWords, simStatus, strangeLooks, UNSUPPORTED_AFTER, unsupportedWords, writeSimBuild } from './simbuild.ts'
 import { communityFolder } from './simfolder.ts'
 import { connectSim, type SimLink } from './simlink.ts'
 import { newStatus, serveStatus, STATUS_PORT } from './status.ts'
@@ -103,6 +103,7 @@ const community = communityFolder()
  * logs/sim-build.json keeps all of it for a bug file.
  */
 let simSeen = ''
+let foundSaid = false
 function noteSim(engine: Engine): void {
   const info = engine.sim
   if (!info) return
@@ -111,6 +112,11 @@ function noteSim(engine: Engine): void {
   if (key === simSeen) return
   if (simSeen === '') say(`The sim is ${buildWords(info.build)}.`)
   simSeen = key
+  // a copy of the sim the mod was not made for: said once when its ground has been found by searching, and whenever the search says something new
+  if (info.found && !foundSaid) {
+    foundSaid = true
+    say(foundWords(info))
+  } else if (info.supported === null && info.note) say(searchingWords(info))
   try {
     writeSimBuild(path.join(root, 'logs', 'sim-build.json'), info)
   } catch {
@@ -268,12 +274,15 @@ async function main(): Promise<void> {
         status.state = 'waiting for a flight'
         status.reason = WAITING_FOR_FLIGHT
       }
+      // a copy of the sim the mod was not made for, whose ground code was found while no ground record is in memory yet: the tablet says what is going on
+      if (status.state === 'waiting for a flight') status.reason = info !== null && info.supported === null && info.note ? searchingWords(info) : WAITING_FOR_FLIGHT
       if (stop || (!service && tries >= 2)) {
         if (!stop) say(info?.supported === false ? unsupportedWords(info) : 'I cannot find the sim\'s ground record (a different sim version?), so I have changed nothing.')
         return
       }
       await sleep(10_000)
     }
+    noteSim(engine)
     status.state = 'running'
     say('Connected to the sim. It gets its own rain settings back when I stop.')
     flight = new FlightLog(path.join(root, 'logs', 'flights'))

@@ -182,6 +182,8 @@
       '<div style="font-size:19px;line-height:1.35;margin-bottom:14px">' + esc(s.reason) + '</div>' +
       '<div style="display:flex;flex-wrap:wrap">' +
       (odd && s.sim ? chip('Your sim', simWords(s.sim), AMBER) : '') +
+      // a sim the mod was not made for, whose ground it found by searching the sim's own code: it works, and the pilot is told it is new
+      (!odd && s.sim && s.sim.found === true ? chip('Your sim', simWords(s.sim) + ', experimental', AMBER) : '') +
       chip('Should be', typeof s.want === 'number' ? s.want.toFixed(1) : '-') +
       chip('Rain in sim', rain, known && s.rain > 0 ? BLUE : '') +
       chip('Sim reads', !known ? '-' : s.simWet === 1 ? 'wet' : 'dry', known && s.simWet === 1 ? BLUE : '') +
@@ -404,7 +406,7 @@
     get compatibleAircraftModels() { return undefined; }
     getIsSearchable() { return true; }
     getIsFavoritable() { return true; }
-    getVersion() { return '1.1.1'; }
+    getVersion() { return '1.2.0'; }
     render() { return FSComponent.buildComponent(View, { bus: this.bus }); }
   }
 
