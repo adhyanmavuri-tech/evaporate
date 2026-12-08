@@ -77,7 +77,58 @@ export interface Controls {
    * and never gives the name back. Null when the text is not a name.
    */
   simbrief?: (name: string) => { saved: boolean; words: string } | null
+  /**
+   * Called once, the first time something asks for the status (normally the tablet app), with the name the asker gives
+   * (its user agent, empty when none). The mod's log then shows that the tablet could reach the mod.
+   */
+  seen?: (agent: string) => void
 }
+
+/** Signs that have a plain spelling of their own; anything else outside plain ASCII becomes a space. */
+const SPELLED: Record<string, string> = {
+  '°': '',
+  'ß': 'ss',
+  'æ': 'ae',
+  'Æ': 'AE',
+  'œ': 'oe',
+  'Œ': 'OE',
+  'ø': 'o',
+  'Ø': 'O',
+  'ł': 'l',
+  'Ł': 'L',
+  'đ': 'd',
+  'Đ': 'D',
+  'ð': 'd',
+  'Ð': 'D',
+  'þ': 'th',
+  'Þ': 'Th',
+  'ı': 'i',
+  '‘': "'",
+  '’': "'",
+  '‚': "'",
+  '“': '"',
+  '”': '"',
+  '„': '"',
+  '–': '-',
+  '—': '-',
+  '…': '...',
+  '×': 'x'
+}
+
+/**
+ * Text as plain ASCII, for the sim's tablet: accents come off (Côte becomes Cote, Zürich Zurich), a few signs get their
+ * plain spelling (5 °C becomes 5 C) and anything else becomes a space. A status with an accented airport name (Nice-Côte
+ * d'Azur, issue 2) left the tablet showing "Not running" although the mod ran; its font has no such letters anyway.
+ */
+export function plainText(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\x00-\x7e]/g, (c) => SPELLED[c] ?? ' ')
+}
+
+/** JSON with every text in it made plain (see plainText), so every byte sent to the tablet is plain ASCII. */
+export const plainJson = (body: unknown): string => JSON.stringify(body, (_key, value: unknown) => (typeof value === 'string' ? plainText(value) : value))
 
 /**
  * Resolves with a close function, or null when another Evaporate already holds the port.
@@ -86,6 +137,7 @@ export interface Controls {
  * GET (or POST) /simbrief?name=... keeps the pilot's SimBrief name or Pilot ID (/simbrief?name= removes it).
  */
 export function serveStatus(status: Status, port = STATUS_PORT, controls: Controls = {}): Promise<(() => void) | null> {
+  let asked = false
   const server = http.createServer((req, res) => {
     res.setHeader('access-control-allow-origin', '*')
     res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS')
@@ -101,13 +153,21 @@ export function serveStatus(status: Status, port = STATUS_PORT, controls: Contro
     const json = (code: number, body: unknown): void => {
       res.statusCode = code
       res.setHeader('content-type', 'application/json')
-      res.end(JSON.stringify(body))
+      res.end(plainJson(body))
     }
     if (req.method === 'OPTIONS') {
       res.statusCode = 204
       res.end()
     } else if (req.method === 'GET' && where.pathname.startsWith('/status')) {
       json(200, status)
+      if (!asked) {
+        asked = true
+        try {
+          controls.seen?.(plainText(String(req.headers['user-agent'] ?? '')).slice(0, 160))
+        } catch {
+          // only a note for the log: it must never stop the mod
+        }
+      }
     } else if ((req.method === 'GET' || req.method === 'POST') && where.pathname === '/set' && controls.choose) {
       const asked = [...where.searchParams.entries()]
       const done = asked.length === 1 ? controls.choose(asked[0]![0], asked[0]![1]) : null

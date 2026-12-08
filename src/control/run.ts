@@ -75,6 +75,12 @@ function say(text: string): void {
   fs.appendFileSync(logFile, `${line}\n`)
   status.log = [...status.log, line].slice(-8)
 }
+/** A line for the log file only, not the tablet's list: something that helps work out a problem later. */
+function note(text: string): void {
+  const line = `${new Date().toTimeString().slice(0, 8)}  ${text}`
+  console.log(line)
+  fs.appendFileSync(logFile, `${line}\n`)
+}
 
 /** Cleans a report of personal details, the SimBrief name or Pilot ID included: every one used since the start. */
 let clean = scrubber()
@@ -150,7 +156,8 @@ const deps = { fetchText, log: createLog({ write: () => {} }), cache: diskCache(
 
 /**
  * The mod's ground model (MOD_MODEL): the pavement keeps its heat, puddles need about 1.5 mm of rain (full at about 4 mm),
- * and heavy rain leaves big puddles in the low spots. The drying runs at the speed the pilot chose (half, normal, double).
+ * heavy rain leaves big puddles in the low spots, and the puddles drain away whatever the weather (since 1.2.1). The drying
+ * and the drainage run at the speed the pilot chose (half, normal, double).
  */
 const modelFor = (surface: Surface, speed: DryingSpeed) => ({ ...MOD_MODEL, surface, ...speedParams(speed, MOD_MODEL.deepMaxMmH) })
 
@@ -231,7 +238,12 @@ async function patiently<T>(what: () => Promise<T>, waiting: string, stopped: ()
 }
 
 async function main(): Promise<void> {
-  const closeStatus = await serveStatus(status, STATUS_PORT, { choose: keeper.choose, simbrief: keeper.setSimbrief })
+  const closeStatus = await serveStatus(status, STATUS_PORT, {
+    choose: keeper.choose,
+    simbrief: keeper.setSimbrief,
+    // a bug file then shows whether the tablet app could reach the mod
+    seen: (agent) => note(`The status was asked for the first time (normally by the tablet app), by: ${agent || 'a program that gives no name'}`)
+  })
   if (!closeStatus) {
     say('Evaporate is already running, so this copy stops.')
     return
@@ -513,7 +525,7 @@ async function run(sim: SimLink, engine: Engine, flight: FlightLog, stopped: () 
     // the sim's own ground, or the held look, rules then)
     const place = rainPlace(near?.airport.icao ?? null, target)
     const dryingMmH = [...looked.values()].find((l) => l.icao === (place ?? rain.place))?.dryingMmH
-    rain = control === 'auto' ? rememberRain(rain, r, { place, current, dt, dryingMmH, look: choices.puddles }) : NO_RAIN
+    rain = control === 'auto' ? rememberRain(rain, r, { place, current, dt, dryingMmH, look: choices.puddles, scale: speedParams(choices.speed).dryingScale }) : NO_RAIN
     const raining = isRain(r)
 
     const first = control === 'auto' && firstSet(parked, target, setFor, r)

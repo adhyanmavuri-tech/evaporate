@@ -6,6 +6,9 @@
    also has a box for the SimBrief name or Pilot ID (typed on a keyboard drawn on the page, handed to the mod at
    /simbrief?name=..., which keeps it). The app itself changes nothing in the sim. When the sim is a program the mod
    does not know, the mod says so (state "sim not supported", with the sim's version and store) and this page shows it.
+   When nothing answers, the page says "Not running"; when the mod answers but the tablet cannot read or draw what it
+   said, the page says that instead ("Tablet problem"), so the two are never mixed up again (issue 2: the mod ran, but an
+   accented airport name, Nice-Cote d'Azur, left the tablet saying "Not running").
    Plain characters only: the tablet's font has no special symbols. */
 (function () {
   var sdk = window.msfssdk;
@@ -31,8 +34,14 @@
 
   function esc(x) {
     var s = String(x === null || x === undefined ? '' : x);
-    // accented letters become plain ones, anything else the font cannot show becomes a space
-    if (s.normalize) s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    // accented letters become plain ones, anything else the font cannot show becomes a space. The mod sends plain text
+    // since 1.2.1; an older one may not, and the tablet's engine may lack the step that takes accents off, or fail in it
+    // (then an accented letter becomes a space too, by the last step below)
+    try {
+      if (s.normalize) s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    } catch (e) {
+      // left as it is: the last step below turns what the font cannot show into spaces
+    }
     return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/[^\x20-\x7e]/g, ' ');
   }
   // the sim as the mod saw it: its version and which store it came from (an older mod says nothing)
@@ -238,13 +247,31 @@
           '<div style="flex:1;min-width:0;font-size:16px;line-height:1.35;max-height:2.7em;overflow:hidden">' + esc(r.text) + '</div></div>';
       }).join('') + '</div>';
   }
+  // the mod answered, but the tablet could not read what it said, or could not draw it. Said as such, so it is not taken for
+  // "Not running" (issue 2); `e` is what went wrong, shown small for the bug report. Built from fixed text, so it cannot
+  // fail in turn
+  function trouble(step, e) {
+    var why = '';
+    try {
+      why = esc(String((e && e.message) || e || '').slice(0, 160));
+    } catch (x) {
+      why = '';
+    }
+    return header(pill('Tablet problem', AMBER, '#3D2A0F')) +
+      '<div style="' + CARD + 'padding:22px 26px;font-size:20px;line-height:1.55">' +
+      'Evaporate answered, but this tablet could not ' + (step === 'read' ? 'read' : 'show') + ' what it said. Evaporate itself keeps working.' +
+      '<br/>Please tell the author: double-click <b>bug-report.bat</b> in the mod\'s folder and send the file it makes.' +
+      (why ? '<div style="font-size:15px;color:#5E7699;margin-top:10px">Details: ' + why + '</div>' : '') + '</div>';
+  }
   // `ui` is what the page itself remembers: the SimBrief name being typed (null: no keyboard) and the shift key
   function page(s, ui) {
+    if (s && s.trouble) return trouble(s.trouble, s.why);
     if (!s) {
       return header(pill('Not running', AMBER, '#3D2A0F')) +
         '<div style="' + CARD + 'padding:22px 26px;font-size:20px;line-height:1.55">' +
         'Evaporate is not running on this PC.<br/>It starts with the sim. If it did not, double-click <b>start-evaporate.bat</b> in the mod\'s folder.' +
-        '<br/>It needs Node.js 24 or newer (nodejs.org). The last lines of <b>logs\\evaporate-run.log</b> in the mod\'s folder say why it did not start.</div>';
+        '<br/>It needs Node.js 24 or newer (nodejs.org). The last lines of <b>logs\\evaporate-run.log</b> in the mod\'s folder say why it did not start.' +
+        '<br/>If that log says it is running, this tablet cannot reach it: please double-click <b>bug-report.bat</b> there and send the file it makes to the author.</div>';
     }
     var running = s.state === 'running';
     var state = esc(s.state);
@@ -347,14 +374,27 @@
       redraw() {
         this.draw(this.last);
       }
+      // asks the mod what it is doing. No answer at all: "Not running". An answer the tablet cannot read: a page that says
+      // so (both used to show "Not running", issue 2)
       poll() {
-        return fetch(URL, { cache: 'no-store' }).then((r) => r.json()).then((s) => this.draw(s)).catch(() => this.draw(null));
+        return fetch(URL, { cache: 'no-store' })
+          .then(
+            (r) => Promise.resolve(r).then((a) => a.json()).then((s) => this.draw(s), (e) => this.draw({ trouble: 'read', why: e })),
+            () => this.draw(null)
+          )
+          .catch(() => {}); // only the page itself failed (see draw): nothing more to show
       }
       draw(s) {
         this.last = s;
         var el = this.root.getOrDefault();
         if (!el) return;
-        var html = page(s, { typing: this.typing, shift: this.shift });
+        var html;
+        try {
+          html = page(s, { typing: this.typing, shift: this.shift });
+        } catch (e) {
+          // what the mod said could not be drawn: the page says so, rather than "Not running" (issue 2)
+          html = trouble('show', e);
+        }
         // only redraw when something changed, and keep the place the pilot has scrolled to
         if (html !== this.shown) {
           this.shown = html;
@@ -406,7 +446,7 @@
     get compatibleAircraftModels() { return undefined; }
     getIsSearchable() { return true; }
     getIsFavoritable() { return true; }
-    getVersion() { return '1.2.0'; }
+    getVersion() { return '1.2.1'; }
     render() { return FSComponent.buildComponent(View, { bus: this.bus }); }
   }
 

@@ -10,9 +10,9 @@
  *
  * The sim makes the rain you see. This engine alone decides what that rain does to the ground (the sim's own wetting
  * and drying are switched off): the water adds up (damp within minutes even in drizzle, then wet, puddles after about
- * 1.5 mm, soaked at about 4 mm) and is then dried by the airport's weather.
+ * 1.5 mm, soaked at about 4 mm) and is then dried by the airport's weather, and drains away (see MOD_MODEL).
  */
-import { BIG_PUDDLE_MIN, DEFAULT_PARAMS, MOD_MODEL, dryStep, rainStep, type GroundParams } from '../wetness.ts'
+import { BIG_PUDDLE_MIN, DEFAULT_PARAMS, MOD_MODEL, drainStep, dryStep, rainStep, type GroundParams } from '../wetness.ts'
 import type { GroundFor, HeldLook, PuddleLook } from './choices.ts'
 
 export interface Reading {
@@ -173,10 +173,14 @@ export const MOD_GROUND: GroundParams = { ...DEFAULT_PARAMS, ...MOD_MODEL }
 /** Drying when there is no weather look-up yet, mm of water an hour. */
 export const DEFAULT_DRYING_MMH = 0.2
 
-/** One step of that water: the sim's rain adds to it; without rain the weather dries it. */
-export function waterStep(water: Water, r: Pick<Reading, 'precipState' | 'rateMmH'>, dtSeconds: number, dryingMmH = DEFAULT_DRYING_MMH): Water {
+/**
+ * One step of that water: the sim's rain adds to it; without rain the weather dries it. Either way water runs off the
+ * puddles (MOD_MODEL's drainage, times `scale`, the pilot's drying speed), unless the sim's air is at or below freezing.
+ */
+export function waterStep(water: Water, r: Pick<Reading, 'precipState' | 'rateMmH'> & Partial<Pick<Reading, 'tempC'>>, dtSeconds: number, dryingMmH = DEFAULT_DRYING_MMH, scale = 1): Water {
   const hours = dtSeconds / 3600
-  return isRain(r) ? rainStep(water, r.rateMmH * hours, MOD_GROUND) : dryStep(water, Math.max(0, dryingMmH) * hours, MOD_GROUND, hours)
+  const next = isRain(r) ? rainStep(water, r.rateMmH * hours, MOD_GROUND) : dryStep(water, Math.max(0, dryingMmH) * hours, MOD_GROUND, hours)
+  return typeof r.tempC === 'number' && r.tempC <= 0 ? next : drainStep(next, hours * Math.max(0, scale), MOD_GROUND)
 }
 
 export const waterValue = (w: Water, look: PuddleLook = 'damp'): number => groundValue(w.wet, w.puddleMm / MOD_GROUND.puddleMm, w.filmMm, (w.deepMm ?? 0) / MOD_GROUND.deepMm, look)
@@ -209,16 +213,17 @@ export const rainPlace = (near: string | null, target: Target | null, tuning: Tu
 
 /**
  * One step of the rain memory. The water belongs to the place it fell: another airport, or flying high, starts it over.
- * `current` is the ground in the sim now: new rain adds to it.
+ * `current` is the ground in the sim now: new rain adds to it. `scale` is the pilot's drying speed (1 normal, 0.5 slower,
+ * 2 faster), for the drainage; the weather's drying (`dryingMmH`) has it already.
  */
-export function rememberRain(memory: RainMemory, r: Reading, now: { place: string | null; current: number; dt: number; dryingMmH?: number; look?: PuddleLook }, tuning: Tuning = DEFAULT_TUNING): RainMemory {
+export function rememberRain(memory: RainMemory, r: Reading, now: { place: string | null; current: number; dt: number; dryingMmH?: number; look?: PuddleLook; scale?: number }, tuning: Tuning = DEFAULT_TUNING): RainMemory {
   const place = now.place ?? memory.place
   if (!r.onGround && r.aglFt > tuning.highFt) return { water: DRY_WATER, place, raining: false }
   const moved = memory.place !== null && place !== memory.place
   const raining = isRain(r)
   let water = moved ? DRY_WATER : memory.water
   if (raining && (moved || !memory.raining) && now.current > waterValue(water, now.look)) water = waterFrom(now.current)
-  return { water: waterStep(water, r, now.dt, now.dryingMmH), place, raining }
+  return { water: waterStep(water, r, now.dt, now.dryingMmH, now.scale), place, raining }
 }
 
 // -------------------------------------------------------------------------------------------------- deciding

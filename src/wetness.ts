@@ -10,6 +10,10 @@
  * is left over once the film and the pockets are full, and it is a lot deeper, so after a downpour it outlasts the pockets
  * by days, as the big puddles on a real airport do. It dries by the same weather.
  *
+ * Drainage is optional too (off unless `drainMmH` or `deepDrainMmH` is set): water runs off the pockets and the big
+ * puddles at a steady rate whatever the weather, as real pavement sheds standing water down its slope and grooves into
+ * the drains. The thin film in the pavement's texture does not run off; it only dries. Nothing runs off while it is freezing.
+ *
  * The replay walks the hourly weather in small steps up to the time asked for. How long ago the rain stopped is never
  * typed in: it is simply the hours of replay after the last wet hour.
  *
@@ -68,6 +72,13 @@ export interface GroundParams {
    * water stays cooler and dries like an open pan of water (about 1 mm an hour at the very most). Infinity means no limit.
    */
   deepMaxMmH: number
+  /**
+   * Water that runs off the puddle pockets, mm an hour, whatever the weather (0, the default: none). Real pavement sheds
+   * water: runways slope to the sides and have grooves, so it runs into the drains, and some soaks into cracks and joints.
+   */
+  drainMmH: number
+  /** The same for the big puddles in the low spots, mm an hour (0: none): slower, as those spots are where water gathers. */
+  deepDrainMmH: number
   /** Rain that wets about two thirds of the dry patches, mm. */
   patchMm: number
   /** Mean depth of the ground's low spots, mm: sets how long the wet share lingers. */
@@ -88,6 +99,8 @@ export const DEFAULT_PARAMS: GroundParams = {
   puddleMm: 1.5,
   deepMm: 0,
   deepMaxMmH: Infinity,
+  drainMmH: 0,
+  deepDrainMmH: 0,
   patchMm: 0.3,
   pocketDepthMm: 0.5,
   surface: ASPHALT,
@@ -105,8 +118,22 @@ export const DRY_GROUND: GroundState = { wet: 0, filmMm: 0, puddleMm: 0 }
  * look full after about 4 mm of rain), and the low spots hold up to 15 mm of big puddles (about 0.6 in, the rim depth of
  * the sags and blocked drains of a real airport). The 15 mm is an estimate, fitted by eye to one photograph: LAX in the
  * afternoon after a day of sun that followed a long storm, with long puddles still standing.
+ *
+ * Since 1.2.1 standing water also drains: 0.3 mm an hour runs off the pockets and 0.1 mm an hour off the big puddles,
+ * whatever the weather, so even in thick fog (no evaporation at all) full pockets are empty in about 12 hours and full big
+ * puddles in about 6 days. Before, water left only by evaporating, and a cold, damp winter evaporates almost nothing: Leeds
+ * (EGNM) had 32.9 mm of rain and only 4.3 mm of drying in the 10 days to 8 Dec 2026, so it read "soaked" all that time
+ * while the real airport reported a dry runway (a player's report, 7 Dec 2026). Replayed on those same days, Leeds reads
+ * soaked only in the downpours of 27 to 29 Nov, wet in the drizzle and fog, and dry in the dry spell of 2 to 4 Dec; LAX
+ * after its storm of 2 Dec dries about as before (about 6 hours sooner).
+ *
+ * The thin wet layer still only dries, so in fog it stays wet, as real runways do: airports that still put the runway's
+ * state in their weather reports said so in those same days (Kaliningrad, UMKK, reported its runway wet for three days of
+ * mild, near-saturated air with no rain, 3 to 6 Dec 2026; St Petersburg, ULLI, wet for 13 hours after rain and then
+ * damp for a day and a half). An extra 0.03 mm an hour of drying for it was tried and dropped: it made Leeds read dry in
+ * thick fog (visibility 200 to 600 m, 5 Dec 2026). The rates are estimates, not yet checked by eye in the sim.
  */
-export const MOD_MODEL: Partial<GroundParams> = { heat: HEAT_MODELS.memory, puddleMm: 3.7, deepMm: 15, deepMaxMmH: 1 }
+export const MOD_MODEL: Partial<GroundParams> = { heat: HEAT_MODELS.memory, puddleMm: 3.7, deepMm: 15, deepMaxMmH: 1, drainMmH: 0.3, deepDrainMmH: 0.1 }
 
 /**
  * Rain falls on the ground: it wets dry patches, fills the film first, and what is left over fills the puddle pockets.
@@ -141,6 +168,18 @@ export function dryStep(s: GroundState, evapMm: number, p: GroundParams, hours =
     puddleMm: Math.max(0, s.puddleMm - evapMm)
   }
   if (s.deepMm !== undefined) next.deepMm = Math.max(0, s.deepMm - (hours > 0 ? Math.min(evapMm, p.deepMaxMmH * hours) : evapMm))
+  return next
+}
+
+/**
+ * Water runs off over `hours`: the puddle pockets lose `drainMmH` an hour and the big puddles `deepDrainMmH`, whatever the
+ * weather. The film and the wet share are left alone: the thin water in the pavement's texture does not run off. The caller
+ * leaves this out while it is freezing.
+ */
+export function drainStep(s: GroundState, hours: number, p: Pick<GroundParams, 'drainMmH' | 'deepDrainMmH'>): GroundState {
+  if (!(hours > 0) || !(p.drainMmH > 0 || p.deepDrainMmH > 0)) return s
+  const next: GroundState = { ...s, puddleMm: Math.max(0, s.puddleMm - Math.max(0, p.drainMmH) * hours) }
+  if (s.deepMm !== undefined) next.deepMm = Math.max(0, s.deepMm - Math.max(0, p.deepDrainMmH) * hours)
   return next
 }
 
@@ -231,6 +270,8 @@ export function replay(hours: readonly HourRecord[], fromMs: number, toMs: numbe
       }
       evap *= p.dryingScale
       state = dryStep(state, evap * dtH, p, dtH)
+      // and water runs off the puddles whatever the weather, unless it is ice; the pilot's drying speed scales it too
+      if (!frozen) state = drainStep(state, dtH * p.dryingScale, p)
       samples.push(makeSample(t1, state, p, { evapMmH: evap, rainMmH: h.rainMm, frozen, pavementC }))
       t0 = t1
     }
