@@ -15,7 +15,7 @@
 import type { AirportRef, GroundSample } from './types.ts'
 import { HOUR_MS, MINUTE_MS, formatLocal, toIso, words } from './time.ts'
 import { rainWords } from './history.ts'
-import { BIG_PUDDLE_MIN, lookOf, type Look } from './wetness.ts'
+import { BIG_PUDDLE_MIN, FOG_NOTE_MM, lookOf, type Look } from './wetness.ts'
 import { DEFAULT_SIM, drySpeedText, matchLook, releaseSeconds, slowDrySpeed, type SimCalibration } from './sim.ts'
 import type { SnowReport } from './snow.ts'
 
@@ -34,6 +34,8 @@ export interface LegGround {
   lastRain: { endMs: number; mm: number } | null
   /** Rain in the three days before, mm. */
   rain3DaysMm: number
+  /** Water fog and mist left in the day before, mm (since 1.2.3; absent or 0: none, as in the calculator's own model). */
+  fogDayMm?: number
   /** Inches first, as at American airports. */
   inches: boolean
   /** Whether the airport's own rain gauge decided the rain amounts. */
@@ -333,6 +335,7 @@ function legWords(leg: LegGround, mode: LegRecipe['mode'], ground: LegRecipe['gr
     parts.push('There was no measurable rain in the days before.')
   }
   if (leg.rain3DaysMm >= 0.25) parts.push(`In the three days before it rained ${rainWords(leg.rain3DaysMm, leg.inches)} in all.`)
+  if ((leg.fogDayMm ?? 0) >= FOG_NOTE_MM) parts.push(`Fog or mist in the last day has left a thin film of ${ground.frozen ? 'frost or water' : 'water'} on the ground.`)
   if (ground.dryingMmPerHour > 0 && (ground.wetShare >= 0.05 || ground.puddleShare >= 0.05 || bigPuddles(ground))) {
     parts.push(`The weather is drying it ${ground.dryingMmPerHour < 0.05 ? 'very slowly' : ground.dryingMmPerHour < 0.2 ? 'slowly' : ground.dryingMmPerHour < 0.5 ? 'at a fair pace' : 'quickly'} just then (${ground.dryingMmPerHour.toFixed(2)} mm of water an hour).`)
   }

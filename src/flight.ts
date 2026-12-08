@@ -19,7 +19,7 @@ import { snowReport } from './snow.ts'
 import type { Plan, PlanCheck } from './simbrief.ts'
 import { DAY_MS, HOUR_MS, MINUTE_MS, ceilToHour, floorToHour, formatLocal, parseIso, toIso, words } from './time.ts'
 import type { AirportRef, GroundSample, HourRecord } from './types.ts'
-import { BIG_PUDDLE_MIN, type GroundParams, lastMeasurableRain, replay } from './wetness.ts'
+import { BIG_PUDDLE_MIN, DEFAULT_PARAMS, type GroundParams, fogTotalMm, lastMeasurableRain, replay } from './wetness.ts'
 
 export interface FlightOptions {
   /** Surface, pavement-heat model, drying scale and replay step. */
@@ -153,6 +153,7 @@ export async function groundForLegs(reqs: LegRequest[], nowMs: number, deps: Dep
       timezone: h.timezone,
       lastRain: lastMeasurableRain(hours, r.atMs),
       rain3DaysMm: rainTotals(hours, r.atMs, 3 * DAY_MS).totalMm,
+      fogDayMm: fogTotalMm(hours, r.atMs, DAY_MS, { ...DEFAULT_PARAMS, ...params }),
       inches: isGaugeCountry(r.airport.icao),
       gauge: h.gauge,
       snow: snowReport(r.airport.icao, hours, r.atMs, sample.wet > 0.05 || sample.puddle > 0.05 || (sample.deep ?? 0) >= BIG_PUDDLE_MIN),

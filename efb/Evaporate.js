@@ -446,7 +446,7 @@
     get compatibleAircraftModels() { return undefined; }
     getIsSearchable() { return true; }
     getIsFavoritable() { return true; }
-    getVersion() { return '1.2.2'; }
+    getVersion() { return '1.2.3'; }
     render() { return FSComponent.buildComponent(View, { bus: this.bus }); }
   }
 

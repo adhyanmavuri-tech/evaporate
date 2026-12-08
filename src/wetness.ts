@@ -14,6 +14,10 @@
  * puddles at a steady rate whatever the weather, as real pavement sheds standing water down its slope and grooves into
  * the drains. The thin film in the pavement's texture does not run off; it only dries. Nothing runs off while it is freezing.
  *
+ * Fog and mist can add water too (off unless `fogMmH` or `mistMmH` is set; on in the mod since 1.2.3): while the airport's
+ * own reports say fog or mist and the air is saturated, droplets settle on the pavement and nothing evaporates, so a thin
+ * film builds up in the pavement's texture (never puddles), as real pavement is damp in fog even with no rain.
+ *
  * The replay walks the hourly weather in small steps up to the time asked for. How long ago the rain stopped is never
  * typed in: it is simply the hours of replay after the last wet hour.
  *
@@ -79,6 +83,13 @@ export interface GroundParams {
   drainMmH: number
   /** The same for the big puddles in the low spots, mm an hour (0: none): slower, as those spots are where water gathers. */
   deepDrainMmH: number
+  /**
+   * Water fog leaves on the pavement, mm an hour (0, the default: none), while the airport's reports say fog (FG, also
+   * freezing fog, fog patches and shallow fog) and the air is saturated (see fogWaterMmH). It goes into the thin film only.
+   */
+  fogMmH: number
+  /** The same for mist (BR), mm an hour (0: none). */
+  mistMmH: number
   /** Rain that wets about two thirds of the dry patches, mm. */
   patchMm: number
   /** Mean depth of the ground's low spots, mm: sets how long the wet share lingers. */
@@ -101,6 +112,8 @@ export const DEFAULT_PARAMS: GroundParams = {
   deepMaxMmH: Infinity,
   drainMmH: 0,
   deepDrainMmH: 0,
+  fogMmH: 0,
+  mistMmH: 0,
   patchMm: 0.3,
   pocketDepthMm: 0.5,
   surface: ASPHALT,
@@ -132,8 +145,15 @@ export const DRY_GROUND: GroundState = { wet: 0, filmMm: 0, puddleMm: 0 }
  * mild, near-saturated air with no rain, 3 to 6 Dec 2026; St Petersburg, ULLI, wet for 13 hours after rain and then
  * damp for a day and a half). An extra 0.03 mm an hour of drying for it was tried and dropped: it made Leeds read dry in
  * thick fog (visibility 200 to 600 m, 5 Dec 2026). The rates are estimates, not yet checked by eye in the sim.
+ *
+ * Since 1.2.3 fog and mist also bring water: 0.01 mm an hour while the airport reports fog and 0.005 while it reports mist,
+ * when the air is saturated (temperature and dew point within FOG_SPREAD_C), into the thin film only. A player at
+ * Paris-Orly (LFPO) saw "Dry" in two days of fog and mist at -1 C (M01/M01) while the real ground was wet (flightsim.to,
+ * 8 Dec 2026): the last rain there was 1 mm on 2 Dec, and fog added nothing. About 0.015 mm already darkens the pavement,
+ * so an hour or two of fog makes it damp; the weather dries the film again once the air is no longer saturated. The rates
+ * are estimates (fog water settling on flat ground, about 0.005 to 0.02 mm an hour), not yet checked by eye in the sim.
  */
-export const MOD_MODEL: Partial<GroundParams> = { heat: HEAT_MODELS.memory, puddleMm: 3.7, deepMm: 15, deepMaxMmH: 1, drainMmH: 0.3, deepDrainMmH: 0.1 }
+export const MOD_MODEL: Partial<GroundParams> = { heat: HEAT_MODELS.memory, puddleMm: 3.7, deepMm: 15, deepMaxMmH: 1, drainMmH: 0.3, deepDrainMmH: 0.1, fogMmH: 0.01, mistMmH: 0.005 }
 
 /**
  * Rain falls on the ground: it wets dry patches, fills the film first, and what is left over fills the puddle pockets.
@@ -153,6 +173,50 @@ export function rainStep(s: GroundState, rainMm: number, p: GroundParams): Groun
   const next: GroundState = { wet: 1 - (1 - s.wet) * Math.exp(-rainMm / p.patchMm), filmMm: film, puddleMm: puddle }
   if (p.deepMm > 0) next.deepMm = Math.min(p.deepMm, (s.deepMm ?? 0) + spill)
   return next
+}
+
+/** Temperature and dew point at most this far apart, C, count as saturated air (fog and mist leave water only then). */
+export const FOG_SPREAD_C = 1
+
+/** Fog in a report's present weather: FG, also freezing fog, fog patches, shallow and partial fog, but not fog nearby (VCFG). */
+const isFogCode = (code: string): boolean => /^(FZ|BC|MI|PR)?FG$/.test(code)
+/** Mist in a report's present weather. */
+const isMistCode = (code: string): boolean => code === 'BR'
+
+/**
+ * Water that fog or mist leaves on the pavement in an hour, mm: the droplets settle on it, and in saturated air nothing
+ * evaporates. Only while the airport's own reports in that hour say fog (`fogMmH`) or mist (`mistMmH`) and the air is
+ * saturated (temperature and dew point within FOG_SPREAD_C). Hours with no report (the forecast, or the weather model
+ * alone) bring none.
+ */
+export function fogWaterMmH(h: Pick<HourRecord, 'wx' | 'tempC' | 'dewC'>, p: Pick<GroundParams, 'fogMmH' | 'mistMmH'>): number {
+  if (!(p.fogMmH > 0 || p.mistMmH > 0) || !h.wx) return 0
+  if (!(h.tempC - h.dewC <= FOG_SPREAD_C)) return 0
+  const codes = h.wx.trim().split(/\s+/)
+  if (codes.some(isFogCode)) return Math.max(0, p.fogMmH)
+  if (codes.some(isMistCode)) return Math.max(0, p.mistMmH)
+  return 0
+}
+
+/** The water fog and mist left in the hours that ended in (toMs - spanMs, toMs], mm. */
+export function fogTotalMm(hours: readonly HourRecord[], toMs: number, spanMs: number, p: Pick<GroundParams, 'fogMmH' | 'mistMmH'>): number {
+  let mm = 0
+  for (const h of hours) if (h.end > toMs - spanMs && h.end <= toMs) mm += fogWaterMmH(h, p)
+  return mm
+}
+
+/** Fog water this deep, mm, or more in the last day is worth a sentence: about the depth that already darkens the pavement. */
+export const FOG_NOTE_MM = 0.015
+
+/**
+ * Fog or mist puts `mm` of water on the ground: into the thin film only, up to its depth (never into the puddles), and it
+ * wets the dry patches the way rain does. The weather dries it again as usual.
+ */
+export function fogStep(s: GroundState, mm: number, p: GroundParams): GroundState {
+  if (!(mm > 0)) return s
+  const add = Math.min(mm, Math.max(0, p.filmMm - s.filmMm))
+  if (!(add > 0)) return s
+  return { ...s, wet: 1 - (1 - s.wet) * Math.exp(-add / p.patchMm), filmMm: s.filmMm + add }
 }
 
 /**
@@ -255,11 +319,13 @@ export function replay(hours: readonly HourRecord[], fromMs: number, toMs: numbe
     if (b <= a) continue
     const w: Weather = { tempC: h.tempC, dewC: h.dewC, windMs: h.windMs, solarWm2: h.solarWm2, cloud: h.cloud }
     const frozen = h.tempC <= 0
+    const fogMm = fogWaterMmH(h, p)
     let t0 = a
     while (t0 < b - 1) {
       const t1 = Math.min(b, t0 + stepMs)
       const dtH = (t1 - t0) / HOUR_MS
       state = rainStep(state, h.rainMm * dtH, p)
+      state = fogStep(state, fogMm * dtH, p)
       let evap: number
       if (p.heat.kind === 'memory') {
         const r = slabStep(pavementC ?? w.tempC, w, state.wet, dtH * 3600, p.surface.albedo, p.surface.slabCapacityJPerM2K, gamma)

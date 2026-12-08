@@ -47,7 +47,7 @@ export function snowReport(icao: string, hours: readonly HourRecord[], atMs: num
     return {
       level: 'frozen',
       depthCm,
-      words: `It is at or below freezing at ${icao} (${t}), so water on the ground would be ice or frost, and nothing dries. Evaporate does not make or remove ice: it leaves the ground to the sim.`
+      words: `It is at or below freezing at ${icao} (${t}), so water on the ground would be ice or frost, and nothing dries until it thaws. Evaporate still shows that water as damp or wet ground.`
     }
   }
   return { level: 'none', depthCm, words: '' }
