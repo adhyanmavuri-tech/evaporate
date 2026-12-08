@@ -40,6 +40,7 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 internal static class Native
@@ -101,13 +102,21 @@ internal sealed class Sim
             ProcessModule m = ps[0].MainModule;
             return new Sim(ps[0], handle, m.BaseAddress.ToInt64(), m.ModuleMemorySize);
         }
-        catch (Exception e) { error = "cannot read the sim's program list: " + e.Message; code = 3; return null; }
+        catch (Exception e) { Native.CloseHandle(handle); error = "cannot read the sim's program list: " + e.Message; code = 3; return null; }   // (the handle is given back: 1.2.2)
     }
 
     internal bool Read(long addr, byte[] buf, int len)
     {
         IntPtr got;
         return Native.ReadProcessMemory(h, new IntPtr(addr), buf, new IntPtr(len), out got) && got.ToInt64() == len;
+    }
+
+    // As much of the len bytes from addr as can be read (all of them, or up to the first part that cannot be): how many.
+    internal int ReadUpTo(long addr, byte[] buf, int len)
+    {
+        IntPtr got;
+        Native.ReadProcessMemory(h, new IntPtr(addr), buf, new IntPtr(len), out got);
+        return (int)got.ToInt64();
     }
 
     // Every place in the sim program's writable data where the given bytes appear.
@@ -299,6 +308,78 @@ internal sealed class Sim
 
     static string OrNull(string s) { return s == null ? "null" : Program.Quote(s); }
 
+    // A version as four numbers with dots ("1,9,24,0" is written that way by some programs); null for none, or for 0.0.0.0, which
+    // a program without a version has.
+    internal static string CleanVersion(string v)
+    {
+        if (v == null) return null;
+        string s = v.Replace(',', '.').Replace(" ", "").Trim();
+        return s.Length == 0 || s == "0.0.0.0" ? null : s;
+    }
+
+    // The sim's version when the file properties have none: the Microsoft Store and Xbox copy often has none there, so the tablet
+    // could not say which version it was. Looked for, in this order, and only read: the product version in the file properties,
+    // the version block in the program itself (in memory), the AppxManifest.xml or MicrosoftGame.Config beside it or one folder
+    // up, and the version in the name of its package folder (Microsoft.Limitless_1.2.3.0_x64__...). Null when none says.
+    // (This came from a player's contribution, December 2026.)
+    internal string VersionFallback(string path)
+    {
+        if (path != null)
+        {
+            try
+            {
+                string product = CleanVersion(FileVersionInfo.GetVersionInfo(path).ProductVersion);
+                if (product != null) return product;
+            }
+            catch (Exception) { }
+        }
+        byte[] head = new byte[0x1000];
+        if (Read(Base, head, head.Length))
+        {
+            int pe = BitConverter.ToInt32(head, 0x3C);
+            // a 64-bit program's header (0x20B): where its resources are is the third entry of the list that follows the first
+            // 112 bytes of the optional header; the version block in them starts with the number 0xFEEF04BD
+            if (pe > 0 && pe + 0x108 <= head.Length && head[pe] == (byte)'P' && head[pe + 1] == (byte)'E' && BitConverter.ToUInt16(head, pe + 24) == 0x20B)
+            {
+                uint rva = BitConverter.ToUInt32(head, pe + 24 + 112 + 16);
+                uint len = BitConverter.ToUInt32(head, pe + 24 + 112 + 16 + 4);
+                if (rva > 0 && len >= 64 && len <= (16u << 20))
+                {
+                    byte[] res = new byte[len];
+                    int got = ReadUpTo(Base + rva, res, res.Length);
+                    for (int i = 0; i + 16 <= got; i += 4)
+                    {
+                        if (BitConverter.ToUInt32(res, i) != 0xFEEF04BDu) continue;
+                        uint ms = BitConverter.ToUInt32(res, i + 8), ls = BitConverter.ToUInt32(res, i + 12);
+                        string block = CleanVersion(string.Format(CultureInfo.InvariantCulture, "{0}.{1}.{2}.{3}", ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF));
+                        if (block != null) return block;
+                        break;
+                    }
+                }
+            }
+        }
+        if (path == null) return null;
+        try
+        {
+            string dir = Path.GetDirectoryName(path);
+            DirectoryInfo up = dir == null ? null : Directory.GetParent(dir);
+            string[] dirs = dir == null ? new string[0] : up == null ? new[] { dir } : new[] { dir, up.FullName };
+            foreach (string d in dirs)
+            {
+                foreach (string name in new[] { "AppxManifest.xml", "MicrosoftGame.Config" })
+                {
+                    string file = Path.Combine(d, name);
+                    if (!File.Exists(file)) continue;
+                    Match m = Regex.Match(File.ReadAllText(file), "<Identity\\b[^>]*\\bVersion\\s*=\\s*\"([0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+)\"", RegexOptions.IgnoreCase);
+                    if (m.Success && CleanVersion(m.Groups[1].Value) != null) return m.Groups[1].Value;
+                }
+            }
+        }
+        catch (Exception) { }   // the Store's program folder may not let this be read
+        Match folder = Regex.Match(path, "Microsoft\\.Limitless_([0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+)_", RegexOptions.IgnoreCase);
+        return folder.Success ? CleanVersion(folder.Groups[1].Value) : null;
+    }
+
     // Where the program is, its version, its sizes and its time stamp. They do not change while the sim runs: looked up once.
     string Facts()
     {
@@ -310,6 +391,7 @@ internal sealed class Sim
             try { version = FileVersionInfo.GetVersionInfo(path).FileVersion; } catch (Exception) { }
             try { fileBytes = new FileInfo(path).Length; } catch (Exception) { }
         }
+        if (CleanVersion(version) == null) version = VersionFallback(path);
         byte[] d = new byte[4];
         if (Read(Base + 0x3C, d, 4))
         {
@@ -330,8 +412,15 @@ internal sealed class Sim
         supported = GroundState();
         byte[] b = new byte[GroundCode.Length];
         string spot = Read(Base + GroundCodeAt, b, b.Length) ? Program.Quote(BitConverter.ToString(b)) : "null";
-        return "{" + facts + ",\"codeAtKnownSpot\":" + spot + "}";
+        // and, for bug files, where the ground's update code and table are in this program (as offsets): the ones the search found,
+        // or the known ones in the known build; null while there are none (1.2.2)
+        bool known = !found && KnownCode();
+        string codeAt = found ? Offset(foundGuardAt) : known ? Offset(GroundCodeAt) : null;
+        string tableAt = found || known ? Offset(activeTable) : null;
+        return "{" + facts + ",\"codeAtKnownSpot\":" + spot + ",\"codeOffset\":" + OrNull(codeAt) + ",\"tableOffset\":" + OrNull(tableAt) + "}";
     }
+
+    static string Offset(long v) { return "0x" + v.ToString("X", CultureInfo.InvariantCulture); }
 
     internal static bool Plausible(float f) { return Finite(f) && f >= 0f && f <= 200f; }
 
@@ -766,7 +855,10 @@ internal sealed class Scanner
             try { FileVersionInfo v = FileVersionInfo.GetVersionInfo(path); version = v.FileVersion; product = v.ProductVersion; } catch (Exception) { }
             try { fileBytes = new FileInfo(path).Length; } catch (Exception) { }
         }
-        Add(s, "  Program version: " + (version ?? "unknown") + (product != null && product != version ? "  (product version " + product + ")" : ""));
+        // the Microsoft Store and Xbox copy often has no version in its file properties: then it is read as the mod reads it (1.2.2)
+        string elsewhere = Sim.CleanVersion(version) == null ? sim.VersionFallback(path) : null;
+        if (elsewhere != null) Add(s, "  Program version: " + elsewhere + "  (not in the file properties: from the program's version block, its manifest or its package folder)");
+        else Add(s, "  Program version: " + (version ?? "unknown") + (product != null && product != version ? "  (product version " + product + ")" : ""));
         Add(s, "  Edition: " + Edition(path));
         Add(s, "  Program file size: " + (fileBytes < 0 ? "unknown" : fileBytes.ToString("N0", Inv) + " bytes"));
         Add(s, "  Size in memory: " + size.ToString("N0", Inv) + " bytes");

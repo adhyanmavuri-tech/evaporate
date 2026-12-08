@@ -15,7 +15,11 @@ export interface SimBuild {
    * are cleaned), never into the status the tablet reads: that page is open to every program on this PC.
    */
   path: string | null
-  /** The file version as Windows has it ("1,9,24,0" or "1.9.24.0"); null when it would not say. */
+  /**
+   * The file version as Windows has it ("1,9,24,0" or "1.9.24.0"); null when it would not say. When the file properties have
+   * none (the Microsoft Store and Xbox copy often has none), the helper of 1.2.2 and later reads it from the program's version
+   * block, its manifest or its package folder's name.
+   */
   version: string | null
   fileBytes: number | null
   imageBytes: number | null
@@ -23,6 +27,9 @@ export interface SimBuild {
   stamp: string | null
   /** The bytes (hex) found at the one spot the helper checks: they tell a near miss from a program that is quite different. */
   codeAtKnownSpot: string | null
+  /** Where the ground's update code and its table are in the program ("0x3A03617"), once the helper has them (1.2.2 and later). */
+  codeOffset?: string
+  tableOffset?: string
 }
 
 export interface SimInfo {
@@ -69,6 +76,10 @@ export function parseBuild(x: unknown): SimBuild | null {
   if (typeof x !== 'object' || x === null) return null
   const o = x as Record<string, unknown>
   const b: SimBuild = { path: text(o.path), version: text(o.version), fileBytes: count(o.fileBytes), imageBytes: count(o.imageBytes), stamp: text(o.stamp), codeAtKnownSpot: text(o.codeAtKnownSpot) }
+  const code = text(o.codeOffset)
+  const table = text(o.tableOffset)
+  if (code !== null) b.codeOffset = code
+  if (table !== null) b.tableOffset = table
   return Object.values(b).every((v) => v === null) ? null : b
 }
 
@@ -146,6 +157,7 @@ export function simBuildEntries(raw: unknown): Record<string, string> {
     Sim: `${buildWords(build)}; the sim's code ${check}`,
     'Sim program': program,
     'Bytes at the checked spot': build.codeAtKnownSpot ?? 'not read',
+    ...(build.codeOffset || build.tableOffset ? { 'Ground found at': `update code ${build.codeOffset ?? 'unknown'}, table ${build.tableOffset ?? 'unknown'}` } : {}),
     ...(typeof o.note === 'string' && o.note.trim() !== '' ? { 'Search note': o.note.trim() } : {}),
     'Sim seen at': typeof o.when === 'string' ? o.when : 'unknown'
   }

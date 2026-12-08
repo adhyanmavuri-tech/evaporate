@@ -1,15 +1,20 @@
 // Installs or removes Evaporate for the sim: node tools/setup.ts install | uninstall   (install.bat, uninstall.bat)
 // Install: builds the helper program (groundctl.exe) with the compiler built into Windows, copies the tablet app into the
 // sim's Community folder and adds one entry to the sim's startup list (exe.xml, saved first as exe.xml.before-evaporate).
-// Uninstall takes the entry and the tablet app out again, leaving the sim's files as they were. The sim must be closed
-// for both (closing it also forgets everything the mod changed in its memory).
+// It does that for every copy of the sim on this PC that has a Community folder: the Steam copy and the Microsoft Store or
+// Xbox copy (see src/control/simfolder.ts). Until 1.2.2 it took only the first settings folder it found, so a settings file
+// left behind by a Steam copy kept a Store copy from ever getting Evaporate. (Doing every copy was a player's contribution.)
+// Uninstall takes the entry and the tablet app out again, from every copy, leaving the sim's files as they were. The sim must
+// be closed for both (closing it also forgets everything the mod changed in its memory).
 // EVAPORATE_SIM_DIR points at another sim settings folder (used to try this without touching the real one).
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { fileURLToPath } from 'node:url'
-import { afterRemoval, fitsList, withEntry } from '../src/exexml.ts'
+import { copyAt, simCopies } from '../src/control/simfolder.ts'
+import type { SimCopy } from '../src/control/simfolder.ts'
+import { afterRemoval, fitsList, ourPrograms, withEntry } from '../src/exexml.ts'
 import { cleanSimbriefName } from '../src/simbrief.ts'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -19,23 +24,11 @@ const stop = (words: string): never => {
   process.exit(1)
 }
 
-/** The folder with the sim's settings (UserCfg.opt and exe.xml): Steam or Microsoft Store version. */
-function simFolder(): string {
+/** Every copy of the sim on this PC with a settings file (UserCfg.opt), or only the trial folder. */
+function copies(): SimCopy[] {
   const trial = process.env.EVAPORATE_SIM_DIR
-  const places = trial
-    ? [trial]
-    : [
-        path.join(process.env.APPDATA ?? '', 'Microsoft Flight Simulator 2024'),
-        path.join(process.env.LOCALAPPDATA ?? '', 'Packages', 'Microsoft.Limitless_8wekyb3d8bbwe', 'LocalCache')
-      ]
-  return places.find((p) => fs.existsSync(path.join(p, 'UserCfg.opt'))) ?? stop('I could not find Microsoft Flight Simulator 2024 on this PC. Start the sim once, close it, and run this again.')
-}
-
-/** The sim's Community folder, from where its settings say the add-ons are. */
-function communityFolder(sim: string): string {
-  const found = /InstalledPackagesPath\s+"([^"]+)"/.exec(fs.readFileSync(path.join(sim, 'UserCfg.opt'), 'utf8'))?.[1]
-  const community = found ? path.join(found, 'Community') : ''
-  return community && fs.existsSync(community) ? community : stop('I could not find the sim\'s Community folder, so I changed nothing.')
+  const found = trial ? [copyAt(trial, 'the sim')].filter((c): c is SimCopy => c !== null) : simCopies()
+  return found.length > 0 ? found : stop('I could not find Microsoft Flight Simulator 2024 on this PC. Start the sim once, close it, and run this again.')
 }
 
 const simRunning = (): boolean =>
@@ -77,20 +70,22 @@ const action = process.argv[2]
 if (action !== 'install' && action !== 'uninstall') stop('Use: node tools/setup.ts install | uninstall')
 if (Number(process.versions.node.split('.')[0]) < 24) stop(`Evaporate needs Node.js 24 or newer (this is ${process.versions.node}).`)
 if (simRunning()) stop('Close Microsoft Flight Simulator first, then run this again.')
-const sim = simFolder()
-const community = communityFolder(sim)
-const listFile = path.join(sim, 'exe.xml')
-const list = startupList(listFile)
-const tablet = path.join(community, 'evaporate-efb')
+const found = copies()
 
 if (action === 'install') {
   // everything that can fail comes before the first change to the sim
+  const targets = found.filter((c) => c.community !== null)
+  if (targets.length === 0) stop('I could not find the sim\'s Community folder, so I changed nothing.')
   // The sim starts Evaporate's own Node.js (the one running this) on a small text script, tools\launch.cjs: there is no
   // starter program to build. (Version 1.1.0 built one, evaporate-start.exe, and one antivirus program flagged it by mistake.)
   const node = process.execPath
   const launcher = path.join(root, 'tools', 'launch.cjs')
-  if (!fitsList(node, list.encoding) || !fitsList(launcher, list.encoding)) stop('This folder\'s path has letters the sim\'s startup list cannot hold, so I changed nothing. Move the folder to a path with plain letters (for example C:\\Evaporate) and run this again.')
-  const added = withEntry(list.text, node, `"${launcher}"`)
+  const lists = targets.map((copy) => {
+    const file = path.join(copy.settings, 'exe.xml')
+    const list = startupList(file)
+    if (!fitsList(node, list.encoding) || !fitsList(launcher, list.encoding)) stop('This folder\'s path has letters the sim\'s startup list cannot hold, so I changed nothing. Move the folder to a path with plain letters (for example C:\\Evaporate) and run this again.')
+    return { copy, file, encoding: list.encoding, added: withEntry(list.text, node, `"${launcher}"`) }
+  })
   say('Building the helper program...')
   build('groundctl.exe', ['groundctl.cs', 'identity.cs'], '/platform:x64')
   // the starter of version 1.1.0 is not used any more
@@ -101,25 +96,42 @@ if (action === 'install') {
   }
   await askSimbrief()
   say('Adding the tablet app...')
-  execFileSync(process.execPath, [path.join(root, 'tools', 'install-efb.mjs'), community], { stdio: 'inherit' })
-  save(listFile, added, list.encoding)
+  const tabletIn = new Set<string>()
+  for (const l of lists) {
+    const community = l.copy.community!
+    // two copies can share one Community folder: the tablet app goes in once
+    if (!tabletIn.has(community.toLowerCase())) {
+      tabletIn.add(community.toLowerCase())
+      execFileSync(process.execPath, [path.join(root, 'tools', 'install-efb.mjs'), community], { stdio: 'inherit' })
+    }
+    save(l.file, l.added, l.encoding)
+  }
+  say(`Added to ${lists.map((l) => l.copy.name).join(' and ')}.`)
+  for (const c of found.filter((c) => c.community === null)) say(`Left out ${c.name}: its settings name a Community folder that is not there (perhaps a copy that was uninstalled).`)
   say('Done. Evaporate now starts with the sim. Keep this folder where it is.')
 } else {
-  if (list.text !== null) {
+  for (const c of found) {
+    const listFile = path.join(c.settings, 'exe.xml')
     const copy = `${listFile}.before-evaporate`
-    const saved = fs.existsSync(copy) ? fs.readFileSync(copy).toString(list.encoding) : null
-    const left = afterRemoval(list.text, saved)
-    if (left.list === null) fs.rmSync(listFile)
-    else fs.writeFileSync(listFile, left.list, list.encoding)
-    if (saved !== null && !left.keepSaved) fs.rmSync(copy)
-    if (left.keepSaved) say('Your startup list has changed since you installed, so I kept the copy saved before (exe.xml.before-evaporate).')
+    const list = startupList(listFile)
+    // only a list Evaporate is in, or one it saved a copy of: the startup list of a copy it never went into stays untouched
+    if (list.text !== null && (ourPrograms(list.text).length > 0 || fs.existsSync(copy))) {
+      const saved = fs.existsSync(copy) ? fs.readFileSync(copy).toString(list.encoding) : null
+      const left = afterRemoval(list.text, saved)
+      if (left.list === null) fs.rmSync(listFile)
+      else fs.writeFileSync(listFile, left.list, list.encoding)
+      if (saved !== null && !left.keepSaved) fs.rmSync(copy)
+      if (left.keepSaved) say(`The startup list of ${c.name} has changed since you installed, so I kept the copy saved before (exe.xml.before-evaporate).`)
+    }
+    if (c.community === null) continue
+    const tablet = path.join(c.community, 'evaporate-efb')
+    let ours = false
+    try {
+      ours = (JSON.parse(fs.readFileSync(path.join(tablet, 'manifest.json'), 'utf8')) as { creator?: string }).creator === 'Evaporate'
+    } catch {
+      // not there
+    }
+    if (ours) fs.rmSync(tablet, { recursive: true, force: true })
   }
-  let ours = false
-  try {
-    ours = (JSON.parse(fs.readFileSync(path.join(tablet, 'manifest.json'), 'utf8')) as { creator?: string }).creator === 'Evaporate'
-  } catch {
-    // not there
-  }
-  if (ours) fs.rmSync(tablet, { recursive: true, force: true })
   say('Removed from the sim: the startup entry and the tablet app. You can now delete this folder.')
 }

@@ -3,10 +3,12 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { communityFolder } from '../src/control/simfolder.ts'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const version = JSON.parse(fs.readFileSync(path.join(here, '..', 'package.json'), 'utf8')).version
-const community = process.argv[2] ?? path.join(process.env.APPDATA, 'Microsoft Flight Simulator 2024', 'Packages', 'Community')
+// without a folder: the Community folder the sim's own settings name (Steam or Microsoft Store copy), as the mod finds it
+const community = process.argv[2] ?? communityFolder()
 if (!fs.existsSync(community)) {
   console.log('Community folder not found: ' + community)
   process.exit(1)
