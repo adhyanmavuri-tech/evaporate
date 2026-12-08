@@ -16,7 +16,8 @@
  *
  * Fog and mist can add water too (off unless `fogMmH` or `mistMmH` is set; on in the mod since 1.2.3): while the airport's
  * own reports say fog or mist and the air is saturated, droplets settle on the pavement and nothing evaporates, so a thin
- * film builds up in the pavement's texture (never puddles), as real pavement is damp in fog even with no rain.
+ * film builds up in the pavement's texture (never puddles), as real pavement is damp in fog even with no rain. Since 1.2.4
+ * fog alone stops at damp (FOG_FILM_MM, FOG_WET_SHARE); water that rain left is left as it is.
  *
  * The replay walks the hourly weather in small steps up to the time asked for. How long ago the rain stopped is never
  * typed in: it is simply the hours of replay after the last wet hour.
@@ -152,6 +153,11 @@ export const DRY_GROUND: GroundState = { wet: 0, filmMm: 0, puddleMm: 0 }
  * 8 Dec 2026): the last rain there was 1 mm on 2 Dec, and fog added nothing. About 0.015 mm already darkens the pavement,
  * so an hour or two of fog makes it damp; the weather dries the film again once the air is no longer saturated. The rates
  * are estimates (fog water settling on flat ground, about 0.005 to 0.02 mm an hour), not yet checked by eye in the sim.
+ *
+ * Since 1.2.4 fog alone stops at damp (his call, 8 Dec 2026: "the fog should be damp look"): it fills the film up to
+ * FOG_FILM_MM and the wet share up to FOG_WET_SHARE at most, which the sim shows as clearly damp (3.3; wet starts at 3.7).
+ * In 1.2.3 about a day of steady fog made it look wet. Rain still decides when it rains, and the water rain left is left
+ * as it is, so wet ground stays wet in fog until the air dries it (his choice too, "Stay wet").
  */
 export const MOD_MODEL: Partial<GroundParams> = { heat: HEAT_MODELS.memory, puddleMm: 3.7, deepMm: 15, deepMaxMmH: 1, drainMmH: 0.3, deepDrainMmH: 0.1, fogMmH: 0.01, mistMmH: 0.005 }
 
@@ -209,14 +215,25 @@ export function fogTotalMm(hours: readonly HourRecord[], toMs: number, spanMs: n
 export const FOG_NOTE_MM = 0.015
 
 /**
- * Fog or mist puts `mm` of water on the ground: into the thin film only, up to its depth (never into the puddles), and it
- * wets the dry patches the way rain does. The weather dries it again as usual.
+ * Fog alone fills the thin film up to this depth at most, mm (since 1.2.4): enough to darken the pavement (FOG_NOTE_MM),
+ * a sixth of what the film holds after rain.
+ */
+export const FOG_FILM_MM = 0.05
+
+/** Fog alone wets up to this share of the ground at most (since 1.2.4): the sim then shows it clearly damp, never wet. */
+export const FOG_WET_SHARE = 0.3
+
+/**
+ * Fog or mist puts `mm` of water on the ground: into the thin film only (never into the puddles), and it wets the dry
+ * patches the way rain does. It stops at damp: the film up to FOG_FILM_MM and the wet share up to FOG_WET_SHARE, and
+ * water already there from rain is left as it is, so wet ground stays wet. The weather dries it again as usual.
  */
 export function fogStep(s: GroundState, mm: number, p: GroundParams): GroundState {
   if (!(mm > 0)) return s
-  const add = Math.min(mm, Math.max(0, p.filmMm - s.filmMm))
+  const add = Math.min(mm, Math.max(0, Math.min(FOG_FILM_MM, p.filmMm) - s.filmMm))
   if (!(add > 0)) return s
-  return { ...s, wet: 1 - (1 - s.wet) * Math.exp(-add / p.patchMm), filmMm: s.filmMm + add }
+  const wet = Math.max(s.wet, Math.min(FOG_WET_SHARE, 1 - (1 - s.wet) * Math.exp(-add / p.patchMm)))
+  return { ...s, wet, filmMm: s.filmMm + add }
 }
 
 /**
