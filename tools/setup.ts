@@ -42,6 +42,16 @@ function startupList(file: string): { text: string | null; encoding: 'utf8' | 'l
   return { text: bytes.toString(encoding), encoding }
 }
 
+function existingFolder(xml: string | null): string | null {
+  if (!xml) return null
+  const block = /<Launch\.Addon>(?:(?!<\/Launch\.Addon>)[\s\S])*?<Name>\s*Evaporate\s*<\/Name>[\s\S]*?<\/Launch\.Addon>/.exec(xml)?.[0]
+  if (!block) return null
+  const cmd = /<CommandLine>([\s\S]*?)<\/CommandLine>/.exec(block)?.[1]?.trim().replace(/^"|"$/g, '')
+  if (cmd) return /tools[\\/]launch\.cjs$/i.test(cmd) ? path.dirname(path.dirname(cmd)) : path.dirname(cmd)
+  const exe = /<Path>([\s\S]*?)<\/Path>/.exec(block)?.[1]?.trim()
+  return exe ? path.dirname(exe) : null
+}
+
 function save(file: string, text: string, encoding: 'utf8' | 'latin1'): void {
   const copy = `${file}.before-evaporate`
   if (fs.existsSync(file) && !fs.existsSync(copy)) fs.copyFileSync(file, copy)
@@ -84,7 +94,9 @@ if (action === 'install') {
     const file = path.join(copy.settings, 'exe.xml')
     const list = startupList(file)
     if (!fitsList(node, list.encoding) || !fitsList(launcher, list.encoding)) stop('This folder\'s path has letters the sim\'s startup list cannot hold, so I changed nothing. Move the folder to a path with plain letters (for example C:\\Evaporate) and run this again.')
-    return { copy, file, encoding: list.encoding, added: withEntry(list.text, node, `"${launcher}"`) }
+    const previous = existingFolder(list.text)
+    const replaced = previous !== null && path.resolve(previous).toLowerCase() !== path.resolve(root).toLowerCase() ? previous : null
+    return { copy, file, encoding: list.encoding, added: withEntry(list.text, node, `"${launcher}"`), replaced }
   })
   say('Building the helper program...')
   build('groundctl.exe', ['groundctl.cs', 'identity.cs'], '/platform:x64')
@@ -105,6 +117,9 @@ if (action === 'install') {
       execFileSync(process.execPath, [path.join(root, 'tools', 'install-efb.mjs'), community], { stdio: 'inherit' })
     }
     save(l.file, l.added, l.encoding)
+    if (l.replaced) {
+      say(`Replaced the previous Evaporate startup entry (from ${l.replaced}) with this copy. Only one copy runs at a time. To switch back, close the sim and run install.bat in your old folder.`)
+    }
   }
   say(`Added to ${lists.map((l) => l.copy.name).join(' and ')}.`)
   for (const c of found.filter((c) => c.community === null)) say(`Left out ${c.name}: its settings name a Community folder that is not there (perhaps a copy that was uninstalled).`)

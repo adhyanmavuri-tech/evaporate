@@ -6,10 +6,13 @@
 import http from 'node:http'
 import { DEFAULT_CHOICES, type Choices } from './choices.ts'
 import type { SimStatus } from './simbuild.ts'
+import type { SnowStatus } from '../snow.ts'
 
 export const STATUS_PORT = 8791
 
 export interface Status {
+  /** Evaporate version (for the tablet badge and bug reports). */
+  version?: string
   /** "sim not supported": the sim is running but is not a program the mod knows (see simbuild.ts), so the mod changes nothing. */
   state: 'starting' | 'waiting for the sim' | 'waiting for a flight' | 'sim not supported' | 'running' | 'paused' | 'stopped'
   airport: string | null
@@ -28,6 +31,8 @@ export interface Status {
   simWet: number
   /** How much of the big puddles' depth is left at this airport, 0 to 1; null when there are none (or none worth the name, or the pilot chose to ignore them). */
   puddles: number | null
+  /** Structured Real Snow display data for the 2.0 beta tablet; null when unavailable. */
+  snow?: SnowStatus | null
   /** The clock the ground dries by after it is set: the time passing in the sim, or the real time (also in `options`; kept for older tablets). */
   drying: 'sim' | 'real'
   /** What the ground is set for right now: the real time, or the date and time the sim shows (the pilot's choice, unless that date has no weather to follow). */
@@ -45,6 +50,7 @@ export interface Status {
 }
 
 export const newStatus = (): Status => ({
+  version: '2.0.0-beta.1',
   state: 'starting',
   airport: null,
   ground: null,
@@ -58,6 +64,7 @@ export const newStatus = (): Status => ({
   rain: 0,
   simWet: 0,
   puddles: null,
+  snow: null,
   drying: 'sim',
   groundMode: 'real',
   moment: null,
@@ -77,6 +84,10 @@ export interface Controls {
    * and never gives the name back. Null when the text is not a name.
    */
   simbrief?: (name: string) => { saved: boolean; words: string } | null
+  /** Saves a scrubbed bug file locally (step 1 of the two-step Report a problem flow). */
+  bugReport?: () => { ok: boolean; file?: string; words: string }
+  /** Opens the GitHub beta bug form in the player's browser (step 2, only after explicit tap). */
+  openReportForm?: () => { ok: boolean; url?: string; words: string }
   /**
    * Called once, the first time something asks for the status (normally the tablet app), with the name the asker gives
    * (its user agent, empty when none). The mod's log then shows that the tablet could reach the mod.
@@ -138,6 +149,8 @@ export const plainJson = (body: unknown): string => JSON.stringify(body, (_key, 
  */
 export function serveStatus(status: Status, port = STATUS_PORT, controls: Controls = {}): Promise<(() => void) | null> {
   let asked = false
+  let lastBugMs = 0
+  let lastFormMs = 0
   const server = http.createServer((req, res) => {
     res.setHeader('access-control-allow-origin', '*')
     res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS')
@@ -178,6 +191,24 @@ export function serveStatus(status: Status, port = STATUS_PORT, controls: Contro
       const done = asked.length === 1 && asked[0]![0] === 'name' ? controls.simbrief(asked[0]![1]) : null
       if (done) json(200, done)
       else json(400, { error: 'a SimBrief name or Pilot ID has letters, numbers, spaces, dots, dashes or underscores, up to 40: /simbrief?name=...' })
+    } else if (req.method === 'POST' && where.pathname === '/bug-report' && controls.bugReport) {
+      const nowMs = Date.now()
+      if (nowMs - lastBugMs < 3000) {
+        json(429, { ok: false, words: 'A bug file was just saved. Wait a moment before tapping again.' })
+      } else {
+        lastBugMs = nowMs
+        const done = controls.bugReport()
+        json(done.ok ? 200 : 500, done)
+      }
+    } else if (req.method === 'POST' && where.pathname === '/open-report-form' && controls.openReportForm) {
+      const nowMs = Date.now()
+      if (nowMs - lastFormMs < 3000) {
+        json(429, { ok: false, words: 'Opening the report form already.' })
+      } else {
+        lastFormMs = nowMs
+        const done = controls.openReportForm()
+        json(done.ok ? 200 : 500, done)
+      }
     } else {
       res.statusCode = 404
       res.end()

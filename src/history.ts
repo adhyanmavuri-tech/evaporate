@@ -18,6 +18,9 @@
 import type { AirportRef, HourRecord } from './types.ts'
 import { DAY_MS, HOUR_MS, ceilToHour, floorToHour } from './time.ts'
 import { solarFallbackWm2 } from './physics.ts'
+import { hasSolidWx, SNOW_CONFIG } from './snow.ts'
+
+export { hasSolidWx }
 
 /** Fetches a web address and returns the text of the answer. Throws a plain-words Error when it cannot. */
 export type FetchText = (url: string) => Promise<string>
@@ -324,14 +327,8 @@ export function parseOpenMeteo(text: string): ModelData {
 // -------------------------------------------------------------------------------------------------------- merging
 
 const LIQUID = /(DZ|RA|UP|GR|GS)/
-const SOLID = /(SN|SG|PL|IC)/
 /** Present-weather codes with liquid (or hail) precipitation. */
 export const hasLiquidWx = (wx: string): boolean => LIQUID.test(wx)
-/** Present-weather codes with snow, snow grains or ice pellets. */
-export const hasSolidWx = (wx: string): boolean => SOLID.test(wx)
-
-/** Below this the model's snowfall is believed (it sometimes reports snow in the mountains of a grid cell while the airport is warm). */
-const SNOW_BELOW_C = 1.5
 
 export interface BuildOptions {
   icao: string
@@ -420,19 +417,25 @@ export function buildHours(obs: readonly MetarObs[], model: ModelData | null, o:
     const cloud = m ? m.cloud : (avg((x) => x.cloud ?? null) ?? 0.5)
     const solarWm2 = m ? m.solarWm2 : o.site ? solarFallbackWm2(o.site.lat, o.site.lon, end, cloud) : 0
 
-    // rain: liquid water that reached the ground in this hour
-    const cold = tempC <= SNOW_BELOW_C
-    const modelLiquid = m ? Math.max(0, m.precipMm - (cold ? m.snowCm : 0)) : null
+    // rain: liquid water that reached the ground in this hour. Open-Meteo reports snowfall in cm (~0.7 cm per mm of water)
+    // and precipitation as total liquid equivalent in mm, so convert snowfall to water mm before subtracting.
+    const cold = tempC <= SNOW_CONFIG.snowBelowC
     const modelSnowCm = m && cold ? m.snowCm : 0
+    const modelSnowWaterMm = modelSnowCm / SNOW_CONFIG.openMeteoCmPerMm
+    const modelLiquid = m ? Math.max(0, m.precipMm - modelSnowWaterMm) : null
     let rainMm = 0
     let snowCm = modelSnowCm
+    let snowWaterMm = modelSnowWaterMm
     let rainSource: HourRecord['rainSource'] = 'model'
     const gaugeVals = usable.filter((x) => x.rainMm !== null)
     if (gauge && gaugeVals.length > 0) {
       const mm = Math.max(...gaugeVals.map((x) => x.rainMm!))
       rainSource = 'gauge'
-      if (cold && hasSolidWx(wx) && !hasLiquidWx(wx)) {
-        snowCm = Math.max(snowCm, mm) // about 10 cm of snow to 10 mm of water: 1 cm per mm
+      const pureModelSnow = modelSnowCm > 0 && (modelLiquid ?? 0) === 0
+      // Treat no liquid and no solid code (empty wx, or non-precip codes like BR, HZ, FG) like empty wx when the model confirms pure snow
+      if (cold && !hasLiquidWx(wx) && (hasSolidWx(wx) || pureModelSnow)) {
+        snowCm = Math.max(snowCm, mm) // heated gauge measures water equivalent; fresh snow is about 1 cm per mm
+        snowWaterMm = Math.max(snowWaterMm, mm)
       } else rainMm = mm
     } else if (usable.length > 0 && !blind) {
       // the airport's own reports decide whether it rained: the average of what they describe, sized by the model
@@ -460,6 +463,7 @@ export function buildHours(obs: readonly MetarObs[], model: ModelData | null, o:
       solarWm2,
       cloud,
       snowCm,
+      snowWaterMm,
       snowDepthCm: m ? m.snowDepthCm : null,
       wx,
       fromMetar: tempFromMetar !== null,

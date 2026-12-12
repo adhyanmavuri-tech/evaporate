@@ -35,6 +35,7 @@ import {
   psychrometric,
   slabStep
 } from './physics.ts'
+import { SNOW_CONFIG, freezeMm, meltMm, snowStoreMm, type SnowConfig } from './snow.ts'
 
 export interface Surface {
   name: string
@@ -104,6 +105,10 @@ export interface GroundParams {
   /** Psychrometric constant override, kPa per K. When null it comes from the elevation. */
   gamma: number | null
   elevationM: number
+  /** Real Snow: snow/ice stores, pavement-temperature melt and freezing. Off by default (plain calculator & Real Snow Off). */
+  realSnow?: boolean
+  /** Optional override for snow tuning numbers (defaults to SNOW_CONFIG). */
+  snowConfig?: SnowConfig
 }
 
 export const DEFAULT_PARAMS: GroundParams = {
@@ -161,6 +166,11 @@ export const DRY_GROUND: GroundState = { wet: 0, filmMm: 0, puddleMm: 0 }
  */
 export const MOD_MODEL: Partial<GroundParams> = { heat: HEAT_MODELS.memory, puddleMm: 3.7, deepMm: 15, deepMaxMmH: 1, drainMmH: 0.3, deepDrainMmH: 0.1, fogMmH: 0.01, mistMmH: 0.005 }
 
+const keepStores = (s: GroundState): Partial<GroundState> => ({
+  ...(s.snowMm !== undefined ? { snowMm: s.snowMm } : {}),
+  ...(s.iceMm !== undefined ? { iceMm: s.iceMm } : {})
+})
+
 /**
  * Rain falls on the ground: it wets dry patches, fills the film first, and what is left over fills the puddle pockets.
  * Once the pockets are full the rest runs into the big puddles (when the model has them); anything past that is lost.
@@ -176,7 +186,7 @@ export function rainStep(s: GroundState, rainMm: number, p: GroundParams): Groun
     spill = fill - puddle
     film = p.filmMm
   }
-  const next: GroundState = { wet: 1 - (1 - s.wet) * Math.exp(-rainMm / p.patchMm), filmMm: film, puddleMm: puddle }
+  const next: GroundState = { wet: 1 - (1 - s.wet) * Math.exp(-rainMm / p.patchMm), filmMm: film, puddleMm: puddle, ...keepStores(s) }
   if (p.deepMm > 0) next.deepMm = Math.min(p.deepMm, (s.deepMm ?? 0) + spill)
   return next
 }
@@ -246,9 +256,33 @@ export function dryStep(s: GroundState, evapMm: number, p: GroundParams, hours =
   const next: GroundState = {
     wet: s.wet * Math.exp(-evapMm / p.pocketDepthMm),
     filmMm: Math.max(0, s.filmMm - evapMm),
-    puddleMm: Math.max(0, s.puddleMm - evapMm)
+    puddleMm: Math.max(0, s.puddleMm - evapMm),
+    ...keepStores(s)
   }
   if (s.deepMm !== undefined) next.deepMm = Math.max(0, s.deepMm - (hours > 0 ? Math.min(evapMm, p.deepMaxMmH * hours) : evapMm))
+  return next
+}
+
+/**
+ * Water on frozen pavement freezes over time and stops counting as wet: built on the same shape as dryStep, moving the
+ * water taken out of the film, pockets and big puddles into the ice store so it melts back into water when the pavement thaws.
+ */
+export function freezeStep(s: GroundState, amountMm: number, p: GroundParams): GroundState {
+  if (!(amountMm > 0)) return s
+  const before = s.filmMm + s.puddleMm + (s.deepMm ?? 0)
+  const filmMm = Math.max(0, s.filmMm - amountMm)
+  const puddleMm = Math.max(0, s.puddleMm - amountMm)
+  const deepMm = s.deepMm !== undefined ? Math.max(0, s.deepMm - amountMm) : undefined
+  const after = filmMm + puddleMm + (deepMm ?? 0)
+  const frozenWater = Math.max(0, before - after)
+  const next: GroundState = {
+    wet: s.wet * Math.exp(-amountMm / p.pocketDepthMm),
+    filmMm,
+    puddleMm,
+    ...(deepMm !== undefined ? { deepMm } : {}),
+    ...(s.snowMm !== undefined ? { snowMm: s.snowMm } : {}),
+    iceMm: (s.iceMm ?? 0) + frozenWater
+  }
   return next
 }
 
@@ -281,6 +315,8 @@ function makeSample(t: number, s: GroundState, p: GroundParams, extra: Partial<G
     puddleMm: s.puddleMm,
     puddle: p.puddleMm > 0 ? s.puddleMm / p.puddleMm : 0,
     ...(p.deepMm > 0 ? { deepMm: s.deepMm ?? 0, deep: (s.deepMm ?? 0) / p.deepMm } : {}),
+    ...(s.snowMm !== undefined ? { snowMm: s.snowMm } : {}),
+    ...(s.iceMm !== undefined ? { iceMm: s.iceMm } : {}),
     evapMmH: 0,
     rainMmH: 0,
     frozen: false,
@@ -313,7 +349,12 @@ function makeTrajectory(samples: GroundSample[], params: GroundParams): Trajecto
       filmMm: mix(a.filmMm, b.filmMm),
       puddleMm: mix(a.puddleMm, b.puddleMm),
       puddle: mix(a.puddle, b.puddle),
-      ...(b.deep !== undefined ? { deepMm: mix(a.deepMm ?? 0, b.deepMm ?? 0), deep: mix(a.deep ?? 0, b.deep) } : {})
+      ...(b.deep !== undefined ? { deepMm: mix(a.deepMm ?? 0, b.deepMm ?? 0), deep: mix(a.deep ?? 0, b.deep) } : {}),
+      ...(a.pavementC !== null && b.pavementC !== null ? { pavementC: mix(a.pavementC, b.pavementC) } : {}),
+      ...(a.airC !== undefined && b.airC !== undefined ? { airC: mix(a.airC, b.airC) } : {}),
+      ...(b.snowMm !== undefined ? { snowMm: mix(a.snowMm ?? 0, b.snowMm) } : {}),
+      ...(b.iceMm !== undefined ? { iceMm: mix(a.iceMm ?? 0, b.iceMm) } : {}),
+      ...(b.meltMmH !== undefined ? { meltMmH: mix(a.meltMmH ?? 0, b.meltMmH) } : {})
     }
   }
   return { params, samples, at }
@@ -322,25 +363,47 @@ function makeTrajectory(samples: GroundSample[], params: GroundParams): Trajecto
 /**
  * Replays the hourly weather from `fromMs` (the ground starts dry) to `toMs`.
  * `hours` must be in time order. Rain is spread evenly over its hour; the drying uses the hour's weather.
+ * When `realSnow` is on, lying snow and falling snow go into a snow store and the pavement temperature decides melt
+ * (above 0 C, into the same water model) or freeze (at or below 0 C, into an ice store so the ground dries out).
  */
 export function replay(hours: readonly HourRecord[], fromMs: number, toMs: number, override: Partial<GroundParams> = {}): Trajectory {
   const p: GroundParams = { ...DEFAULT_PARAMS, ...override }
+  const cfg = p.snowConfig ?? SNOW_CONFIG
   const gamma = p.gamma ?? psychrometric(pressureKpaAt(p.elevationM))
   const stepMs = Math.max(1, p.stepMinutes) * MINUTE_MS
-  let state: GroundState = DRY_GROUND
+  let state: GroundState = p.realSnow ? { ...DRY_GROUND, snowMm: 0, iceMm: 0 } : DRY_GROUND
   let pavementC: number | null = null
-  const samples: GroundSample[] = [makeSample(fromMs, state, p, {})]
+  let lastSnowEndMs: number | null = null
+  let prevDepthCm: number | null = null
+  const samples: GroundSample[] = [makeSample(fromMs, state, p, p.realSnow ? { meltMmH: 0 } : {})]
   for (const h of hours) {
     const a = Math.max(h.end - HOUR_MS, fromMs)
     const b = Math.min(h.end, toMs)
-    if (b <= a) continue
+    const hourSnowWaterMm = p.realSnow ? (h.snowWaterMm ?? h.snowCm / cfg.openMeteoCmPerMm) : 0
+    if (b <= a) {
+      if (p.realSnow && (h.snowCm > 0 || hourSnowWaterMm > 0) && h.end <= fromMs) lastSnowEndMs = h.end
+      continue
+    }
     const w: Weather = { tempC: h.tempC, dewC: h.dewC, windMs: h.windMs, solarWm2: h.solarWm2, cloud: h.cloud }
-    const frozen = h.tempC <= 0
     const fogMm = fogWaterMmH(h, p)
+    if (p.realSnow) {
+      const snowingNow = h.snowCm > 0 || hourSnowWaterMm > 0
+      const hoursSinceSnow = snowingNow ? 0 : lastSnowEndMs === null ? null : Math.max(0, (a - lastSnowEndMs) / HOUR_MS)
+      if (h.snowDepthCm !== null && (prevDepthCm === null || h.snowDepthCm !== prevDepthCm)) {
+        state = { ...state, snowMm: snowStoreMm(h.snowDepthCm, hoursSinceSnow, cfg) }
+        prevDepthCm = h.snowDepthCm
+      }
+      if (snowingNow) lastSnowEndMs = h.end
+    }
     let t0 = a
     while (t0 < b - 1) {
       const t1 = Math.min(b, t0 + stepMs)
       const dtH = (t1 - t0) / HOUR_MS
+      if (p.realSnow && hourSnowWaterMm > 0) {
+        const pavStart = pavementC ?? w.tempC
+        if (pavStart > 0) state = rainStep(state, hourSnowWaterMm * dtH, p)
+        else state = { ...state, snowMm: (state.snowMm ?? 0) + hourSnowWaterMm * dtH }
+      }
       state = rainStep(state, h.rainMm * dtH, p)
       state = fogStep(state, fogMm * dtH, p)
       let evap: number
@@ -352,10 +415,37 @@ export function replay(hours: readonly HourRecord[], fromMs: number, toMs: numbe
         evap = penmanMonteithMmH(w, p.surface.albedo, p.heat, gamma)
       }
       evap *= p.dryingScale
+      const effectivePavC = pavementC ?? w.tempC
+      const frozen = p.realSnow ? effectivePavC <= 0 : h.tempC <= 0
+      let meltRateMmH = 0
+      if (p.realSnow && !frozen) {
+        const available = (state.iceMm ?? 0) + (state.snowMm ?? 0)
+        const melted = meltMm(effectivePavC, dtH, available, cfg)
+        if (melted > 0) {
+          const fromIce = Math.min(state.iceMm ?? 0, melted)
+          const fromSnow = Math.min(state.snowMm ?? 0, melted - fromIce)
+          state = { ...state, iceMm: (state.iceMm ?? 0) - fromIce, snowMm: (state.snowMm ?? 0) - fromSnow }
+          state = rainStep(state, fromIce + fromSnow, p)
+          meltRateMmH = (fromIce + fromSnow) / dtH
+        }
+      }
       state = dryStep(state, evap * dtH, p, dtH)
-      // and water runs off the puddles whatever the weather, unless it is ice; the pilot's drying speed scales it too
-      if (!frozen) state = drainStep(state, dtH * p.dryingScale, p)
-      samples.push(makeSample(t1, state, p, { evapMmH: evap, rainMmH: h.rainMm, frozen, pavementC }))
+      if (frozen) {
+        if (p.realSnow) state = freezeStep(state, freezeMm(effectivePavC, dtH, cfg), p)
+      } else {
+        // water runs off the puddles whatever the weather, unless it is ice; the pilot's drying speed scales it too
+        state = drainStep(state, dtH * p.dryingScale, p)
+      }
+      samples.push(
+        makeSample(t1, state, p, {
+          evapMmH: evap,
+          rainMmH: h.rainMm,
+          frozen,
+          pavementC,
+          airC: h.tempC,
+          ...(p.realSnow ? { meltMmH: meltRateMmH } : {})
+        })
+      )
       t0 = t1
     }
   }

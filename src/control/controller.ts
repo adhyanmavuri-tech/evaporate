@@ -12,7 +12,8 @@
  * and drying are switched off): the water adds up (damp within minutes even in drizzle, then wet, puddles after about
  * 1.5 mm, soaked at about 4 mm) and is then dried by the airport's weather, and drains away (see MOD_MODEL).
  */
-import { BIG_PUDDLE_MIN, DEFAULT_PARAMS, MOD_MODEL, drainStep, dryStep, rainStep, type GroundParams } from '../wetness.ts'
+import { BIG_PUDDLE_MIN, DEFAULT_PARAMS, MOD_MODEL, drainStep, dryStep, freezeStep, rainStep, type GroundParams } from '../wetness.ts'
+import { SNOW_CONFIG, freezeMm, isSimRain, isSimSnow, type SnowConfig } from '../snow.ts'
 import type { GroundFor, HeldLook, PuddleLook } from './choices.ts'
 
 export interface Reading {
@@ -55,6 +56,12 @@ export interface Target {
   /** Arrival only: distance still to go to the destination, and already flown from the departure, km. */
   toGoKm?: number
   fromStartKm?: number
+  /** Pavement temperature over the same moments as points, C (for the once-a-second Real Snow loop). */
+  pavement?: { t: number; v: number }[]
+  /** Weather air temperature over the same moments as points, C (for the live pavement correction). */
+  air?: { t: number; v: number }[]
+  /** True when the weather model says snow is lying at this airport (used to keep HOLD active). */
+  snowLying?: boolean
 }
 
 /**
@@ -62,7 +69,18 @@ export interface Target {
  * is done: the destination's ground is then known from the moment you are at it.
  */
 export function carriedTarget(known: Iterable<{ icao: string; target: Target | null }>, icao: string, kind: Target['kind']): Target | null {
-  for (const k of known) if (k.icao === icao && k.target) return { icao, kind, points: k.target.points }
+  for (const k of known) {
+    if (k.icao === icao && k.target) {
+      return {
+        icao,
+        kind,
+        points: k.target.points,
+        ...(k.target.pavement ? { pavement: k.target.pavement } : {}),
+        ...(k.target.air ? { air: k.target.air } : {}),
+        ...(k.target.snowLying !== undefined ? { snowLying: k.target.snowLying } : {})
+      }
+    }
+  }
   return null
 }
 
@@ -102,8 +120,11 @@ export interface Decision {
   want: number | null
 }
 
-/** Rain or drizzle falling on the aircraft (below 0.03 mm an hour nothing really lands). */
-export const isRain = (r: Pick<Reading, 'precipState' | 'rateMmH'>): boolean => r.precipState === 4 && r.rateMmH >= 0.03
+/** Rain or drizzle falling on the aircraft (bit 4 stays rain even below freezing, keeping freezing rain as rain). */
+export const isRain = (r: Pick<Reading, 'precipState' | 'rateMmH'>): boolean => isSimRain(r)
+
+/** Snow falling on the aircraft (bit 8, or non-rain precipitation at or below SNOW_CONFIG.snowBelowC). */
+export const isSnow = (r: Pick<Reading, 'precipState' | 'rateMmH' | 'tempC'>, cfg: SnowConfig = SNOW_CONFIG): boolean => isSimSnow(r, cfg)
 
 /**
  * Live Weather check. There is no clean flag to read, but the sim's custom presets give away their standard values
@@ -175,10 +196,30 @@ export const DEFAULT_DRYING_MMH = 0.2
 
 /**
  * One step of that water: the sim's rain adds to it; without rain the weather dries it. Either way water runs off the
- * puddles (MOD_MODEL's drainage, times `scale`, the pilot's drying speed), unless the sim's air is at or below freezing.
+ * puddles (MOD_MODEL's drainage, times `scale`, the pilot's drying speed), unless frozen.
+ * With `realSnow` on, `pavementC` decides: snow on warm pavement (> 0 C) melts on contact into rainStep; snow on frozen
+ * pavement (<= 0 C) adds no water; water on frozen pavement freezes over time via freezeStep instead of draining.
  */
-export function waterStep(water: Water, r: Pick<Reading, 'precipState' | 'rateMmH'> & Partial<Pick<Reading, 'tempC'>>, dtSeconds: number, dryingMmH = DEFAULT_DRYING_MMH, scale = 1): Water {
+export function waterStep(
+  water: Water,
+  r: Pick<Reading, 'precipState' | 'rateMmH'> & Partial<Pick<Reading, 'tempC'>>,
+  dtSeconds: number,
+  dryingMmH = DEFAULT_DRYING_MMH,
+  scale = 1,
+  snow?: { realSnow?: boolean; pavementC?: number; snowConfig?: SnowConfig }
+): Water {
   const hours = dtSeconds / 3600
+  if (snow?.realSnow) {
+    const cfg = snow.snowConfig ?? SNOW_CONFIG
+    const pavC = snow.pavementC ?? r.tempC ?? 10
+    const frozen = pavC <= 0
+    const snowing = typeof r.tempC === 'number' && isSnow({ precipState: r.precipState, rateMmH: r.rateMmH, tempC: r.tempC }, cfg)
+    let next: Water
+    if (isRain(r)) next = rainStep(water, r.rateMmH * hours, MOD_GROUND)
+    else if (snowing) next = frozen ? water : rainStep(water, r.rateMmH * hours, MOD_GROUND)
+    else next = dryStep(water, Math.max(0, dryingMmH) * hours, MOD_GROUND, hours)
+    return frozen ? freezeStep(next, freezeMm(pavC, hours, cfg), MOD_GROUND) : drainStep(next, hours * Math.max(0, scale), MOD_GROUND)
+  }
   const next = isRain(r) ? rainStep(water, r.rateMmH * hours, MOD_GROUND) : dryStep(water, Math.max(0, dryingMmH) * hours, MOD_GROUND, hours)
   return typeof r.tempC === 'number' && r.tempC <= 0 ? next : drainStep(next, hours * Math.max(0, scale), MOD_GROUND)
 }
@@ -216,14 +257,24 @@ export const rainPlace = (near: string | null, target: Target | null, tuning: Tu
  * `current` is the ground in the sim now: new rain adds to it. `scale` is the pilot's drying speed (1 normal, 0.5 slower,
  * 2 faster), for the drainage; the weather's drying (`dryingMmH`) has it already.
  */
-export function rememberRain(memory: RainMemory, r: Reading, now: { place: string | null; current: number; dt: number; dryingMmH?: number; look?: PuddleLook; scale?: number }, tuning: Tuning = DEFAULT_TUNING): RainMemory {
+export function rememberRain(
+  memory: RainMemory,
+  r: Reading,
+  now: { place: string | null; current: number; dt: number; dryingMmH?: number; look?: PuddleLook; scale?: number; realSnow?: boolean; pavementC?: number },
+  tuning: Tuning = DEFAULT_TUNING
+): RainMemory {
   const place = now.place ?? memory.place
   if (!r.onGround && r.aglFt > tuning.highFt) return { water: DRY_WATER, place, raining: false }
   const moved = memory.place !== null && place !== memory.place
-  const raining = isRain(r)
+  const pavC = now.pavementC ?? r.tempC
+  const raining = isRain(r) || (now.realSnow === true && isSnow(r) && pavC > 0)
   let water = moved ? DRY_WATER : memory.water
   if (raining && (moved || !memory.raining) && now.current > waterValue(water, now.look)) water = waterFrom(now.current)
-  return { water: waterStep(water, r, now.dt, now.dryingMmH, now.scale), place, raining }
+  return {
+    water: waterStep(water, r, now.dt, now.dryingMmH, now.scale, now.realSnow ? { realSnow: true, pavementC: pavC } : undefined),
+    place,
+    raining
+  }
 }
 
 // -------------------------------------------------------------------------------------------------- deciding
@@ -266,8 +317,8 @@ export function dryingMoment(mode: DryingMode, clock: DryingClock | null, simMs:
 
 /** The oldest sim date the ground follows: the weather reports that can be looked up go back about this far. */
 export const SIM_DATE_OLDEST_MS = Date.UTC(2000, 0, 1)
-/** A sim date further ahead of the real time than this has no weather to follow (the forecast that can be looked up reaches about two weeks). */
-export const SIM_DATE_AHEAD_DAYS = 14
+/** Small tolerance ahead of the real time so clock drift does not trigger the ahead-of-real-time fallback. */
+export const SIM_DATE_AHEAD_MINUTES = 30
 /** How far a look-up may reach from the real time when the ground is set for the sim's date (the weather then comes from the archives, however long ago). */
 export const SIM_DATE_MAX_OFFSET_HOURS = 24 * 366 * 100
 
@@ -276,22 +327,22 @@ export interface GroundMoment {
   ms: number
   /** 'sim': the date and time the sim shows. 'real': the real time now (and the time passing after it, by the drying clock). */
   mode: GroundFor
-  /** True when the pilot chose the sim's date but it has no weather to follow, so the real time is used instead. */
+  /** True when the pilot chose the sim's date but it cannot be followed (before 2000, ahead of the real time, or no date), so the real time is used instead. */
   fellBack: boolean
 }
 
 /**
  * The moment the ground is worked out for, by what the pilot chose to set it for. 'real' is today's way (see dryingMoment):
  * the real weather of the real time, whatever the sim shows. 'sim' is the sim's own date and time, from the real weather
- * recorded then (or forecast, for a date up to two weeks ahead); the ground then follows the sim's clock, so "Dries by"
- * does not matter. A sim date with no weather to follow (before 2000, more than two weeks ahead, or no date at all) falls
- * back to the real time.
+ * recorded then (dates from 2000 up to the real time); the ground then follows the sim's clock, so "Dries by"
+ * does not matter. A sim clock more than 30 minutes ahead of the real time (Live Weather still shows today's weather),
+ * or a date before 2000 / no date at all, falls back to the real time.
  */
 export function groundMoment(groundFor: GroundFor, drying: DryingMode, clock: DryingClock | null, simMs: number, nowMs: number): GroundMoment {
   // a sim time that is not a number (nothing read yet) must never become the moment: it is the real time then
   const real = (fellBack: boolean): GroundMoment => ({ ms: Number.isFinite(simMs) ? dryingMoment(drying, clock, simMs, nowMs) : nowMs, mode: 'real', fellBack })
   if (groundFor === 'real') return real(false)
-  const usable = Number.isFinite(simMs) && simMs >= SIM_DATE_OLDEST_MS && simMs - nowMs <= SIM_DATE_AHEAD_DAYS * 86_400_000
+  const usable = Number.isFinite(simMs) && simMs >= SIM_DATE_OLDEST_MS && simMs - nowMs <= SIM_DATE_AHEAD_MINUTES * 60_000
   return usable ? { ms: simMs, mode: 'sim', fellBack: false } : real(true)
 }
 
@@ -308,7 +359,10 @@ export const gapWords = (ms: number): string => {
 export function clockWords(offMs: number, moment: GroundMoment, drying: DryingMode): string {
   if (!Number.isFinite(offMs) || Math.abs(offMs) <= 10 * 60_000) return ''
   const gap = `The time in your sim is ${gapWords(offMs)} ${offMs < 0 ? 'behind' : 'ahead of'} the real time.`
-  if (moment.fellBack) return `${gap} I follow sim dates from the year 2000 to two weeks ahead, so the ground is set for the real time instead.`
+  if (moment.fellBack) {
+    if (offMs > 0) return `Your sim clock is ahead of the real time (${gapWords(offMs)}). Live Weather shows today's weather, so the ground is set for the real time.`
+    return `${gap} I follow sim dates from the year 2000 up to the real time, so the ground is set for the real time instead.`
+  }
   if (moment.mode === 'sim') {
     return `${gap} The ground is set for your sim's date and time (${new Date(moment.ms).toISOString().slice(0, 16).replace('T', ' ')} UTC), from the real weather of then, and follows your sim's clock from there.`
   }
@@ -367,15 +421,24 @@ export interface Step {
   first: boolean
   /** What the sim's own rain has left on the ground here, as a ground value (0 when none). */
   simGround?: number
+  /** True when Real Snow is on. */
+  realSnow?: boolean
+  /** True when snow is lying on the ground at this airport (keeps HOLD active). */
+  snowLying?: boolean
+  /** Live pavement temperature, C (decides whether falling snow melts on contact or stays dry). */
+  pavementC?: number
 }
 
 export function decide(r: Reading, current: number, target: Target | null, step: Step, tuning: Tuning = DEFAULT_TUNING): Decision {
   if (!looksLikeLiveWeather(r)) {
     return { settings: SIM_DEFAULTS, ground: null, reason: 'Live Weather seems to be off, so I leave the sim alone.', want: null }
   }
-  // high up, rain around the aircraft says nothing about any ground you could see
+  // high up, rain or snow around the aircraft says nothing about any ground you could see
   const high = !r.onGround && r.aglFt > tuning.highFt
   const sim = high ? 0 : (step.simGround ?? 0)
+  const snowActive = step.realSnow === true
+  const snowOnGround = snowActive && (step.snowLying === true || target?.snowLying === true)
+  const snowing = snowActive && isSnow(r) && !high
   const move = (to: number, rate: number): number | null => {
     const next = toward(current, to, rate * step.dt)
     return Math.abs(next - current) > 0.00001 ? next : null
@@ -387,6 +450,23 @@ export function decide(r: Reading, current: number, target: Target | null, step:
     const next = Math.max(current, step.first ? want : toward(current, want, tuning.groundRate * step.dt))
     // no rain rate in the words: it changes every second, and the log would fill with the same line
     return { settings: HOLD, ground: next - current > 0.00001 ? next : null, reason: 'Rain in the sim: the ground wets as it adds up.', want }
+  }
+  if (snowing) {
+    const there = target && (target.kind === 'here' || arriving(target, tuning)) ? targetAt(target.points, r.simMs) : 0
+    const want = Math.max(sim, there)
+    const pavC = step.pavementC ?? r.tempC
+    if (pavC > 0) {
+      // snow landing on warm pavement melts on contact and counts as water
+      const next = Math.max(current, step.first ? want : toward(current, want, tuning.groundRate * step.dt))
+      return { settings: HOLD, ground: next - current > 0.00001 ? next : null, reason: 'Snowing on warm pavement: snow melts on contact.', want }
+    }
+    // frozen pavement: falling snow adds no water; keep HOLD and put the ground back at once if the sim pushed it wetter
+    if (current > want + 0.02) {
+      return { settings: HOLD, ground: want, reason: 'Snowing in the sim: holding the ground so the sim does not wet it.', want }
+    }
+    const next = step.first ? want : toward(current, want, tuning.groundRate * step.dt)
+    const changed = Math.abs(want - current) > 0.02 && Math.abs(next - current) > 0.00001
+    return { settings: HOLD, ground: changed ? next : null, reason: 'Snowing in the sim: holding the ground so the snow shows.', want }
   }
   if (!target) {
     if (high || (!r.onGround && sim < 0.5)) return { settings: HOLD, ground: null, reason: 'In flight with no weather for where you are going: holding the ground.', want: null }
@@ -413,12 +493,15 @@ export function decide(r: Reading, current: number, target: Target | null, step:
   // the weather's value, or what the sim's own rain left here, whichever is wetter
   const weather = targetAt(target.points, r.simMs)
   const want = Math.max(weather, sim)
-  if (want < 0.5 && current < 0.5) return { settings: SIM_DEFAULTS, ground: null, reason: `${target.icao} should be dry, and the ground is.`, want }
+  if (want < 0.5 && current < 0.5 && !snowOnGround) return { settings: SIM_DEFAULTS, ground: null, reason: `${target.icao} should be dry, and the ground is.`, want }
   const next = step.first ? want : toward(current, want, tuning.groundRate * step.dt)
   // tiny differences are left alone; a larger one keeps closing however short the step is (slow sim time)
   const changed = Math.abs(want - current) > 0.02 && Math.abs(next - current) > 0.00001
   const look = want >= 6 ? 'soaked with puddles' : want >= LOOK.wetFrom ? 'wet' : want >= LOOK.visible ? 'damp' : 'dry'
   const source = sim > weather + 0.3 ? 'the rain in your sim and its weather' : 'its weather'
+  if (snowOnGround && want < 0.5) {
+    return { settings: HOLD, ground: changed ? next : null, reason: `${target.icao} has snow on the ground: holding it dry so the snow shows.`, want }
+  }
   return { settings: HOLD, ground: changed ? next : null, reason: `${target.icao} should be ${look}, going by ${source}.`, want }
 }
 

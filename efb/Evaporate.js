@@ -23,6 +23,10 @@
   var DROP =
     '<path d="M13 1.5C14.8 4.2 17 7 18.4 9.3C17 8.7 9 8.7 7.6 9.3C9 7 11.2 4.2 13 1.5Z" fill="#43C0F0"/>' +
     '<path d="M6 13C5.1 14.8 4.7 16.4 4.7 17.9C4.7 22.4 8.4 25.8 13 25.8C17.6 25.8 21.3 22.4 21.3 17.9C21.3 16.4 20.9 14.8 20 13Z" fill="#ffffff"/>';
+  var SNOWFLAKE =
+    '<svg style="width:15px;height:15px;flex:none;margin-right:6px" viewBox="0 0 24 24" fill="none" stroke="#43C0F0" stroke-width="2" stroke-linecap="round">' +
+    '<line x1="12" y1="2" x2="12" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/>' +
+    '<line x1="5" y1="5" x2="19" y2="19"/><line x1="19" y1="5" x2="5" y2="19"/></svg>';
   // built into the app, so the icon shows even before the sim has loaded the package files
   var ICON = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="50" height="52" viewBox="0 0 26 27">' + DROP + '</svg>');
 
@@ -116,18 +120,38 @@
       list.map(function (c) { return button(name, c[0], c[1], current === c[0]); }).join('') + '</div>' +
       (hints[current] ? '<div style="font-size:15px;color:#5E7699;margin-top:2px">' + hints[current] + '</div>' : '') + '</div>';
   }
-  // what the pilot can choose; the mod keeps the first four for the next start, the last two last until the sim closes
-  function optionsCard(o) {
+  function sectionHeading(title, badgeText) {
+    return '<div style="display:flex;align-items:center;padding:12px 0 4px 0;border-top:1px solid #22375A">' +
+      '<div style="font-size:15px;font-weight:700;letter-spacing:0.04em;color:#EAF2FB;text-transform:uppercase">' + title + '</div>' +
+      (badgeText ? '<div style="margin-left:8px;padding:1px 8px;border-radius:8px;font-size:12px;font-weight:700;color:#0B1526;background:' + BLUE + '">' + badgeText + '</div>' : '') +
+      '</div>';
+  }
+  function reportRow(ui) {
+    var bug = ui && ui.bug ? ui.bug : null;
+    return '<div style="padding:10px 0 6px 0;border-top:1px solid #22375A">' +
+      '<div style="display:flex;align-items:center;flex-wrap:wrap">' +
+      '<div style="width:190px;flex:none;font-size:18px;color:' + MUTED + '">Problem?</div>' +
+      tap('data-act="bug"', bug && bug.busy ? 'Saving...' : 'Report a problem', false) +
+      (bug && bug.saved ? tap('data-act="open-bug-form"', 'Open GitHub form', true) : '') +
+      '</div>' +
+      '<div style="font-size:15px;color:' + (bug && bug.saved ? GREEN : '#5E7699') + ';margin-top:2px">' +
+      (bug && bug.words ? esc(bug.words) : 'Saves a bug file first; a second button opens the report form.') +
+      '</div></div>';
+  }
+  // what the pilot can choose; persistent settings survive restarts, pause and held look reset on sim restart
+  function optionsCard(o, ui) {
     var held = 'Held at this look until you pick Auto. It also resets when the sim restarts.';
     // with the sim's date the ground follows the sim's own clock, so the drying clock has nothing left to decide
     var unused = 'Not used while Ground for is Sim date: the ground follows your sim\'s clock.';
+    var hasSnow = typeof o.realSnow === 'string';
     return '<div style="' + CARD + 'padding:12px 24px 6px 24px;margin-bottom:14px">' +
       '<div style="font-size:16px;color:' + MUTED + ';margin-bottom:2px">Options</div>' +
-      // an older mod has no such choice: no row for it
+      // Ground for sits at the top as a shared setting above Real Wet Ground and Real Snow
       (typeof o.groundFor === 'string' ? row('Ground for', 'groundFor', [['real', 'Real time'], ['sim', 'Sim date']], o.groundFor, {
         real: 'The real weather of the real time, whatever date your sim shows.',
         sim: 'The real weather recorded for the date and time your sim shows.'
       }) : '') +
+      sectionHeading('Real Wet Ground', '') +
       row('Dries by', 'drying', [['sim', 'Sim clock'], ['real', 'Real clock']], o.drying, o.groundFor === 'sim' ? { sim: unused, real: unused } : {
         sim: 'Dries as time passes in your sim, by the weather of its time of day.',
         real: 'Dries by the real time and weather, whatever your sim clock shows.'
@@ -145,10 +169,22 @@
       row('Ground look', 'look', [['auto', 'Auto'], ['dry', 'Dry'], ['damp', 'Damp'], ['wet', 'Wet'], ['soaked', 'Soaked']], o.look, {
         auto: 'Worked out from the weather.', dry: held, damp: held, wet: held, soaked: held
       }) +
+      (hasSnow ? sectionHeading('Real Snow', 'new') +
+        row('Real Snow', 'realSnow', [['on', 'On'], ['off', 'Off']], o.realSnow, {
+          on: 'Keeps the sim\'s snow showing. Melting snow wets the ground.',
+          off: 'Off: works like 1.2.4, except snowfall no longer counts as rain.'
+        }) +
+        row('Wet patches on snow', 'snowPatches', [['fewer', 'Fewer'], ['normal', 'Normal'], ['more', 'More']], o.snowPatches || 'more', {
+          fewer: 'How wet snowy ground looks near freezing: leans drier.',
+          normal: 'Follows the weather model (leaves frozen snow dry).',
+          more: 'Default. Adds light wet patches on snowy pavement, like plowed ramps.'
+        }) : '') +
+      sectionHeading('General', '') +
       row('Evaporate', 'power', [['on', 'On'], ['off', 'Off']], o.power, {
         on: 'Working: it sets the ground from the weather.',
         off: 'Paused: the sim has its own ground back.'
       }) +
+      reportRow(ui) +
       '</div>';
   }
   function pill(text, colour, back) {
@@ -162,7 +198,10 @@
     return '<div style="display:flex;align-items:center;margin-bottom:14px">' +
       // sizes as styles: the tablet's engine ignores width and height written on a drawing
       '<svg style="width:40px;height:42px;flex:none" viewBox="0 0 26 27">' + DROP + '</svg>' +
-      '<div style="font-size:34px;font-weight:700;margin-left:14px;flex:1">Evaporate</div>' + right + '</div>';
+      '<div style="display:flex;align-items:center;margin-left:14px;flex:1">' +
+      '<div style="font-size:34px;font-weight:700">Evaporate</div>' +
+      '<div style="margin-left:10px;padding:3px 10px;border-radius:10px;font-size:14px;font-weight:700;color:' + BLUE + ';background:#0B1526;border:1px solid #22375A">2.0 beta</div>' +
+      '</div>' + right + '</div>';
   }
   function gauge(v, known) {
     var round = 2 * Math.PI * 62;
@@ -172,6 +211,14 @@
       (part > 1 ? '<circle cx="78" cy="78" r="62" fill="none" stroke="' + BLUE + '" stroke-width="15" stroke-linecap="round" stroke-dasharray="' + part.toFixed(1) + ' ' + round.toFixed(1) + '" transform="rotate(-90 78 78)"/>' : '') +
       '<text x="78" y="86" text-anchor="middle" font-size="42" font-weight="700" fill="#EAF2FB">' + (known ? v.toFixed(1) : '-') + '</text>' +
       '<text x="78" y="110" text-anchor="middle" font-size="14" fill="' + MUTED + '">of 10</text></svg>';
+  }
+  function snowBadgeSlot(snow) {
+    var text = snow && typeof snow.badge === 'string' ? snow.badge : '';
+    var show = text !== '';
+    // Fixed height slot so showing/hiding the snow badge never shifts the card layout
+    return '<div data-slot="snow-badge" style="min-height:28px;margin-top:6px;display:flex;align-items:center;justify-content:center;visibility:' + (show ? 'visible' : 'hidden') + '">' +
+      '<div style="display:flex;align-items:center;padding:3px 10px;border-radius:10px;background:#0B1526;border:1px solid #22375A;font-size:13px;font-weight:700;color:#EAF2FB;text-align:center">' +
+      SNOWFLAKE + '<span>' + (show ? esc(text) : 'Snow') + '</span></div></div>';
   }
   function now(s) {
     var known = typeof s.ground === 'number';
@@ -183,21 +230,33 @@
     var rain = !known ? '-' : s.rain > 0 ? s.rain.toFixed(1) + ' mm/h' : 'none';
     // a sim the mod does not know: the mod's own words (its reason line) under a heading that says so, and which sim it saw
     var odd = s.state === 'sim not supported';
+    var paused = s.state === 'paused';
+    var snow = !odd && !paused && known && s.snow && typeof s.snow === 'object' ? s.snow : null;
+    var tag = snow && snow.featureTag ? esc(snow.featureTag) : 'Real Wet Ground';
+    var headline = snow && snow.headline ? esc(snow.headline) : (known ? look(v, s.puddles) : odd ? 'Sim not recognised' : 'Waiting');
+    var sentence = snow && snow.sentence ? esc(snow.sentence) : esc(s.reason);
+    var chipsHtml = '';
+    if (odd && s.sim) chipsHtml += chip('Your sim', simWords(s.sim), AMBER);
+    if (!odd && s.sim && s.sim.found === true) chipsHtml += chip('Your sim', simWords(s.sim) + ', experimental', AMBER);
+    if (snow && Array.isArray(snow.chips) && snow.chips.length > 0) {
+      chipsHtml += snow.chips.map(function (c) { return chip(esc(c.label), esc(c.value), c.accent ? BLUE : ''); }).join('');
+    } else {
+      chipsHtml += chip('Should be', typeof s.want === 'number' ? s.want.toFixed(1) : '-') +
+        chip('Rain in sim', rain, known && s.rain > 0 ? BLUE : '') +
+        chip('Sim reads', !known ? '-' : s.simWet === 1 ? 'wet' : 'dry', known && s.simWet === 1 ? BLUE : '') +
+        (typeof s.puddles === 'number' ? chip('Big puddles', Math.round(s.puddles * 100) + '% left', BLUE) : '');
+    }
     return '<div style="display:flex;margin-bottom:14px">' +
-      '<div style="' + CARD + 'width:210px;padding:12px;display:flex;flex-direction:column;align-items:center;justify-content:center">' + gauge(v, known) + '</div>' +
+      '<div style="' + CARD + 'width:210px;padding:12px;display:flex;flex-direction:column;align-items:center;justify-content:center">' +
+      gauge(v, known) + snowBadgeSlot(snow) + '</div>' +
       '<div style="' + CARD + 'flex:1;min-width:0;margin-left:14px;padding:16px 24px 8px 24px">' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
       '<div style="font-size:18px;color:' + MUTED + '">' + place + '</div>' +
-      '<div style="font-size:38px;font-weight:700;margin:2px 0 6px 0">' + (known ? look(v, s.puddles) : odd ? 'Sim not recognised' : 'Waiting') + '</div>' +
-      '<div style="font-size:19px;line-height:1.35;margin-bottom:14px">' + esc(s.reason) + '</div>' +
-      '<div style="display:flex;flex-wrap:wrap">' +
-      (odd && s.sim ? chip('Your sim', simWords(s.sim), AMBER) : '') +
-      // a sim the mod was not made for, whose ground it found by searching the sim's own code: it works, and the pilot is told it is new
-      (!odd && s.sim && s.sim.found === true ? chip('Your sim', simWords(s.sim) + ', experimental', AMBER) : '') +
-      chip('Should be', typeof s.want === 'number' ? s.want.toFixed(1) : '-') +
-      chip('Rain in sim', rain, known && s.rain > 0 ? BLUE : '') +
-      chip('Sim reads', !known ? '-' : s.simWet === 1 ? 'wet' : 'dry', known && s.simWet === 1 ? BLUE : '') +
-      (typeof s.puddles === 'number' ? chip('Big puddles', Math.round(s.puddles * 100) + '% left', BLUE) : '') +
-      '</div></div></div>';
+      '<div data-tag="feature" style="padding:2px 10px;border-radius:10px;background:#0B1526;border:1px solid #22375A;font-size:13px;font-weight:700;color:' + (tag === 'Real Wet Ground' ? MUTED : BLUE) + ';white-space:nowrap">' + tag + '</div>' +
+      '</div>' +
+      '<div style="font-size:38px;font-weight:700;margin:2px 0 6px 0">' + headline + '</div>' +
+      '<div style="font-size:19px;line-height:1.35;margin-bottom:14px">' + sentence + '</div>' +
+      '<div style="display:flex;flex-wrap:wrap">' + chipsHtml + '</div></div></div>';
   }
   function flight(s, ui) {
     // an older mod does not say whether a name is saved, and cannot keep one: no box then
@@ -276,7 +335,7 @@
     var running = s.state === 'running';
     var state = esc(s.state);
     return header(running ? pill('Running', GREEN, '#0F3D2A') : pill(state.charAt(0).toUpperCase() + state.slice(1), AMBER, '#3D2A0F')) +
-      now(s) + flight(s, ui) + (s.options ? optionsCard(s.options) : '') + activity(s) +
+      now(s) + flight(s, ui) + (s.options ? optionsCard(s.options, ui) : '') + activity(s) +
       '<div style="font-size:13px;color:#5E7699;margin-top:8px">Weather: airport reports (Iowa State archive) and Open-Meteo.com</div>';
   }
 
@@ -290,6 +349,7 @@
         this.last = null; // the status drawn last
         this.typing = null; // the SimBrief name being typed (null: the keyboard is closed)
         this.shift = false; // the next letter typed is a capital
+        this.bug = null; // two-step Report a problem state ({ busy, saved, words })
       }
       onAfterRender() {
         var el = this.root.getOrDefault();
@@ -335,8 +395,14 @@
         this.shift = false;
         this.redraw();
       }
-      // the other buttons of the SimBrief keyboard
+      // page actions: SimBrief keyboard and two-step Report a problem
       act(name) {
+        if (name === 'bug') {
+          return this.saveBug();
+        }
+        if (name === 'open-bug-form') {
+          return this.openBugForm();
+        }
         if (name === 'open') {
           this.typing = '';
           this.shift = false;
@@ -357,6 +423,32 @@
         }
         this.redraw();
         return Promise.resolve();
+      }
+      saveBug() {
+        this.bug = { busy: true, saved: false, words: 'Saving bug file...' };
+        this.redraw();
+        return fetch(BASE + '/bug-report', { method: 'POST', cache: 'no-store' })
+          .then((r) => Promise.resolve(r).then((a) => a.json()))
+          .then((res) => {
+            this.bug = { busy: false, saved: !!(res && res.ok), words: (res && res.words) || 'Bug file saved.' };
+            this.redraw();
+          })
+          .catch(() => {
+            this.bug = { busy: false, saved: false, words: 'Could not save bug file. Double-click bug-report.bat in the mod folder.' };
+            this.redraw();
+          });
+      }
+      openBugForm() {
+        return fetch(BASE + '/open-report-form', { method: 'POST', cache: 'no-store' })
+          .then((r) => Promise.resolve(r).then((a) => a.json()))
+          .then((res) => {
+            this.bug = { busy: false, saved: true, words: (res && res.words) || 'Opened the GitHub report form in your browser.' };
+            this.redraw();
+          })
+          .catch(() => {
+            this.bug = { busy: false, saved: true, words: 'Could not open the browser. Open github.com/adhyanmavuri-tech/evaporate/issues and attach the saved file.' };
+            this.redraw();
+          });
       }
       // hands what was typed to the mod, which keeps it and looks for the plan; the keyboard closes once the mod has taken it
       save() {
@@ -390,7 +482,7 @@
         if (!el) return;
         var html;
         try {
-          html = page(s, { typing: this.typing, shift: this.shift });
+          html = page(s, { typing: this.typing, shift: this.shift, bug: this.bug });
         } catch (e) {
           // what the mod said could not be drawn: the page says so, rather than "Not running" (issue 2)
           html = trouble('show', e);
@@ -446,7 +538,7 @@
     get compatibleAircraftModels() { return undefined; }
     getIsSearchable() { return true; }
     getIsFavoritable() { return true; }
-    getVersion() { return '1.2.4'; }
+    getVersion() { return '2.0.0-beta.1'; }
     render() { return FSComponent.buildComponent(View, { bus: this.bus }); }
   }
 

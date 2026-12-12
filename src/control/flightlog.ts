@@ -16,6 +16,13 @@ export interface Sample {
   reason: string
   simWet: number
   rainMmH: number
+  tempC?: number
+  pavementC?: number
+  precipState?: number
+  snowMm?: number
+  iceMm?: number
+  meltMmH?: number
+  realSnow?: 'on' | 'off'
 }
 
 export interface FlightEvent {

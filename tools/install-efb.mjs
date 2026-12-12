@@ -7,6 +7,9 @@ import { communityFolder } from '../src/control/simfolder.ts'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const version = JSON.parse(fs.readFileSync(path.join(here, '..', 'package.json'), 'utf8')).version
+// MSFS manifest.json expects a numeric package_version (e.g. 2.0.0-beta.1 -> 2.0.0.1)
+const betaMatch = /^(\d+\.\d+\.\d+)-beta\.(\d+)$/.exec(version)
+const packageVersion = betaMatch ? `${betaMatch[1]}.${betaMatch[2]}` : version
 // without a folder: the Community folder the sim's own settings name (Steam or Microsoft Store copy), as the mod finds it
 const community = process.argv[2] ?? communityFolder()
 if (!fs.existsSync(community)) {
@@ -38,7 +41,7 @@ const manifest = {
   title: 'Evaporate EFB App',
   manufacturer: '',
   creator: 'Evaporate',
-  package_version: version,
+  package_version: packageVersion,
   minimum_game_version: '1.0.0',
   release_notes: { neutral: { LastUpdate: '', OlderHistory: '' } },
   total_package_size: String(total + 1000).padStart(20, '0')

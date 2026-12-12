@@ -3,6 +3,10 @@
  * the same ones. No sim, no network.
  */
 
+import type { SnowPatches } from '../snow.ts'
+
+export type { SnowPatches }
+
 /** How the whole ground looks while big puddles stand in the low spots (the sim has one wetness number for the airport). */
 export type PuddleLook = 'off' | 'damp' | 'wet'
 /** How fast the weather dries the ground: about half, as the weather says, about double. */
@@ -28,6 +32,10 @@ export interface Choices {
   power: 'on' | 'off'
   /** Auto follows the weather; the others hold the whole ground at that look. */
   look: GroundLook
+  /** Real Snow: snow/ice stores, pavement-temperature melt & freezing, and snowfall hold. Off = 1.2.4 + snow-as-rain fix. */
+  realSnow: 'on' | 'off'
+  /** How wet snowy ground looks while snow lies: Fewer (nudge down), Normal (model), More (nudge up or lift dry snow to 3.3). */
+  snowPatches: SnowPatches
 }
 
 /** Every value each choice knows. */
@@ -37,10 +45,21 @@ export const CHOICE_VALUES: { [K in keyof Choices]: readonly Choices[K][] } = {
   puddles: ['off', 'damp', 'wet'],
   speed: ['slower', 'normal', 'faster'],
   power: ['on', 'off'],
-  look: ['auto', 'dry', 'damp', 'wet', 'soaked']
+  look: ['auto', 'dry', 'damp', 'wet', 'soaked'],
+  realSnow: ['on', 'off'],
+  snowPatches: ['fewer', 'normal', 'more']
 }
 
-export const DEFAULT_CHOICES: Choices = { groundFor: 'real', drying: 'sim', puddles: 'damp', speed: 'normal', power: 'on', look: 'auto' }
+export const DEFAULT_CHOICES: Choices = {
+  groundFor: 'real',
+  drying: 'sim',
+  puddles: 'damp',
+  speed: 'normal',
+  power: 'on',
+  look: 'auto',
+  realSnow: 'on',
+  snowPatches: 'more'
+}
 
 /** What each speed does to the weather's drying. */
 export const SPEED_FACTOR: Record<DryingSpeed, number> = { slower: 0.5, normal: 1, faster: 2 }
@@ -55,7 +74,14 @@ export const speedParams = (speed: DryingSpeed, deepMaxMmH = 1): { dryingScale: 
  * The choices kept in settings.json between starts, with the name each has there. The others last until the sim closes:
  * a forgotten pause or held look must not spoil the next flight.
  */
-export const KEPT: Partial<Record<keyof Choices, string>> = { groundFor: 'groundFor', drying: 'dryingClock', puddles: 'puddleLook', speed: 'dryingSpeed' }
+export const KEPT: Partial<Record<keyof Choices, string>> = {
+  groundFor: 'groundFor',
+  drying: 'dryingClock',
+  puddles: 'puddleLook',
+  speed: 'dryingSpeed',
+  realSnow: 'realSnow',
+  snowPatches: 'snowPatches'
+}
 
 /** A choice by name and value, or null when it is not one the mod knows. */
 export function parseChoice(name: string, value: string): { name: keyof Choices; value: string } | null {
@@ -64,7 +90,7 @@ export function parseChoice(name: string, value: string): { name: keyof Choices;
   return allowed.includes(value) ? { name: name as keyof Choices, value } : null
 }
 
-/** The choices kept in settings.json. Anything missing, or not a value the choice knows, stays at its default (the real time, sim time drying, damp, normal). */
+/** The choices kept in settings.json. Anything missing, or not a value the choice knows, stays at its default (the real time, sim time drying, damp, normal, Real Snow on, More wet patches). */
 export function choicesFromSettings(settings: Record<string, unknown>): Choices {
   const choices: Choices = { ...DEFAULT_CHOICES }
   for (const [name, key] of Object.entries(KEPT) as [keyof Choices, string][]) {
@@ -81,7 +107,9 @@ export const CHOICE_LABEL: Record<keyof Choices, string> = {
   puddles: 'the big-puddle look',
   speed: 'the drying speed',
   power: 'Evaporate',
-  look: 'the ground look'
+  look: 'the ground look',
+  realSnow: 'Real Snow',
+  snowPatches: 'wet patches on snow'
 }
 
 /** What a choice does, in plain words, for the log and the tablet. */
@@ -101,5 +129,15 @@ export function choiceWords(name: keyof Choices, value: string): string {
       return value === 'off' ? 'Paused: the sim has its own ground back.' : 'Evaporate is on again.'
     case 'look':
       return value === 'auto' ? 'The ground follows the weather again.' : `The whole ground is held at ${value} until you pick Auto.`
+    case 'realSnow':
+      return value === 'off'
+        ? 'Real Snow is off: snow is handled like Evaporate 1.2.4 (without freezing or melting snow).'
+        : 'Real Snow is on: frozen snow stays dry so it shows, and melting snow wets the ground.'
+    case 'snowPatches':
+      return value === 'fewer'
+        ? 'Snowy ground now leans drier with fewer wet patches.'
+        : value === 'more'
+          ? 'Snowy ground now shows more wet patches (including light damp patches on frozen snow).'
+          : 'Snowy ground now uses the normal wetness from the weather model.'
   }
 }

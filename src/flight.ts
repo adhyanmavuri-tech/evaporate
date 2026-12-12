@@ -95,7 +95,9 @@ export function weatherByClock(hours: readonly HourRecord[], realMs: number, shi
   const shift = shiftHours * HOUR_MS
   const joinAt = ceilToHour(realMs)
   const past = hours.filter((h) => h.end <= joinAt)
-  const borrowed = hours.filter((h) => h.end + shift > joinAt).map((h): HourRecord => ({ ...h, end: h.end + shift, rainMm: 0, snowCm: 0, wx: '' }))
+  const borrowed = hours
+    .filter((h) => h.end + shift > joinAt)
+    .map((h): HourRecord => ({ ...h, end: h.end + shift, rainMm: 0, snowCm: 0, snowWaterMm: 0, snowDepthCm: null, wx: '' }))
   return [...past, ...borrowed]
 }
 

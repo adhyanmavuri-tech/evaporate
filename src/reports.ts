@@ -7,7 +7,22 @@ import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { choicesFromSettings, type Choices } from './control/choices.ts'
 import { simBuildEntries } from './control/simbuild.ts'
+import { defaultAirportIndex } from './flight.ts'
+import { buildHours, type MetarObs, type ModelData } from './history.ts'
+import { HOUR_MS } from './time.ts'
+import type { HourRecord } from './types.ts'
+
+export const GITHUB_BUG_FORM_URL = 'https://github.com/adhyanmavuri-tech/evaporate/issues/new?template=beta-bug.yml'
+
+export interface ReplaySnapshot {
+  airport: string
+  at: string
+  surface: 'asphalt' | 'concrete'
+  options: Choices
+  hours: HourRecord[]
+}
 
 const literal = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
@@ -123,28 +138,168 @@ export function simLines(root: string): Record<string, string> {
   return simBuildEntries(raw)
 }
 
-/** A bug file: what happened, the versions, the end of the mod's log, the last flight report and, if there is one, a scan of the sim. */
-export function bugFile(o: { what: string; versions: Record<string, string>; runLog: string; flightReport?: string; scan?: string; now?: Date }): ReportFile {
+/** Keeps only the eight safe Evaporate options (never SimBrief, repo paths, or URLs). */
+export function safeChoices(c: Partial<Choices> | Record<string, unknown>): Choices {
+  return choicesFromSettings({
+    groundFor: typeof c.groundFor === 'string' ? c.groundFor : undefined,
+    dryingClock: typeof (c as Record<string, unknown>).drying === 'string' ? String((c as Record<string, unknown>).drying) : typeof (c as Record<string, unknown>).dryingClock === 'string' ? String((c as Record<string, unknown>).dryingClock) : undefined,
+    dryingSpeed: typeof (c as Record<string, unknown>).speed === 'string' ? String((c as Record<string, unknown>).speed) : typeof (c as Record<string, unknown>).dryingSpeed === 'string' ? String((c as Record<string, unknown>).dryingSpeed) : undefined,
+    puddleLook: typeof (c as Record<string, unknown>).puddles === 'string' ? String((c as Record<string, unknown>).puddles) : typeof (c as Record<string, unknown>).puddleLook === 'string' ? String((c as Record<string, unknown>).puddleLook) : undefined,
+    realSnow: typeof c.realSnow === 'string' ? c.realSnow : undefined,
+    snowPatches: typeof c.snowPatches === 'string' ? c.snowPatches : undefined
+  })
+}
+
+/** Reads only the safe Evaporate options from settings.json on disk (falling back to defaults). */
+export function safeOptionsFromDisk(root: string): Choices {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(root, 'settings.json'), 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>
+    return choicesFromSettings(raw)
+  } catch {
+    return choicesFromSettings({})
+  }
+}
+
+/** Builds a compact last-72h weather snapshot from logs/weather-cache/ for offline replay. */
+export function readWeatherSnapshot(
+  root: string,
+  opts: { airport?: string | null; atMs?: number; surface?: 'asphalt' | 'concrete'; options: Choices }
+): ReplaySnapshot | null {
+  const dir = path.join(root, 'logs', 'weather-cache')
+  let entries: string[]
+  try {
+    entries = fs.readdirSync(dir).filter((f) => f.endsWith('.json'))
+  } catch {
+    return null
+  }
+  if (entries.length === 0) return null
+
+  const pickIcao = (): string | null => {
+    const want = opts.airport?.trim().toUpperCase()
+    if (want && (entries.includes(`model-${want}.json`) || entries.includes(`reports-${want}.json`))) return want
+    let best: { icao: string; mtime: number } | null = null
+    for (const f of entries) {
+      const m = /^(?:model|reports)-([A-Z0-9]{3,4})\.json$/i.exec(f)
+      if (!m) continue
+      try {
+        const mtime = fs.statSync(path.join(dir, f)).mtimeMs
+        if (!best || mtime > best.mtime) best = { icao: m[1]!.toUpperCase(), mtime }
+      } catch {
+        // ignore unreadable cache file
+      }
+    }
+    return best?.icao ?? null
+  }
+
+  const icao = pickIcao()
+  if (!icao) return null
+
+  const readCache = <T>(name: string): T | null => {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), 'utf8')) as { data?: T }
+      return parsed.data ?? null
+    } catch {
+      return null
+    }
+  }
+
+  const model = readCache<ModelData>(`model-${icao}`)
+  const obs = readCache<MetarObs[]>(`reports-${icao}`) ?? []
+  if (!model && obs.length === 0) return null
+
+  const latestModelEnd = model?.hours.length ? model.hours[model.hours.length - 1]!.end : 0
+  const latestObsEnd = obs.length ? obs[obs.length - 1]!.t : 0
+  const atMs = opts.atMs ?? (Math.max(latestModelEnd, latestObsEnd) || Date.now())
+  const fromMs = atMs - 72 * HOUR_MS
+  const toMs = atMs
+
+  let site = { lat: 0, lon: 0 }
+  if (!model) {
+    try {
+      const ref = defaultAirportIndex().find(icao)
+      if (ref) site = { lat: ref.lat, lon: ref.lon }
+    } catch {
+      // ignore if airports index is unavailable
+    }
+  }
+
+  const built = buildHours(obs, model, { icao, site, fromMs, toMs, nowMs: atMs })
+  if (built.hours.length === 0) return null
+  return {
+    airport: icao,
+    at: new Date(atMs).toISOString(),
+    surface: opts.surface ?? 'asphalt',
+    options: safeChoices(opts.options),
+    hours: built.hours.slice(-72)
+  }
+}
+
+/** A bug file: what happened, the versions, options, log tail, flight report/samples, weather snapshot and optional sim scan. */
+export function bugFile(o: {
+  what: string
+  versions: Record<string, string>
+  options?: Choices
+  runLog: string
+  flightReport?: string
+  flightTail?: string
+  snapshot?: ReplaySnapshot | null
+  includeSnapshot?: boolean
+  scan?: string
+  now?: Date
+}): ReportFile {
   const when = (o.now ?? new Date()).toISOString()
-  const block = (text: string): string => ['```', text.trim() || '(empty)', '```'].join('\n')
+  const block = (text: string, lang = ''): string => [`\`\`\`${lang}`, text.trim() || '(empty)', '```'].join('\n')
+  const optionLines = o.options
+    ? [
+        '## Evaporate options',
+        [
+          `- groundFor: ${o.options.groundFor}`,
+          `- drying: ${o.options.drying}`,
+          `- speed: ${o.options.speed}`,
+          `- puddles: ${o.options.puddles}`,
+          `- look: ${o.options.look}`,
+          `- power: ${o.options.power}`,
+          `- realSnow: ${o.options.realSnow}`,
+          `- snowPatches: ${o.options.snowPatches}`
+        ].join('\n')
+      ]
+    : []
+  const snapshotPart =
+    o.snapshot !== undefined || o.includeSnapshot
+      ? [
+          '## Weather snapshot',
+          o.snapshot ? block(JSON.stringify(o.snapshot), 'json replay-snapshot') : 'Weather snapshot: not loaded yet'
+        ]
+      : []
   const parts = [
     `# Bug: ${o.what.trim().split('\n')[0]?.slice(0, 100)}`,
     `When: ${when}`,
     Object.entries(o.versions)
       .map(([name, v]) => `- ${name}: ${v}`)
       .join('\n'),
+    ...optionLines,
     '## What happened',
     o.what.trim(),
     "## The end of the mod's log",
     block(o.runLog.trimEnd().split(/\r?\n/).slice(-200).join('\n')),
     ...(o.flightReport ? ['## The last flight report', block(o.flightReport)] : []),
+    ...(o.flightTail?.trim() ? ['## Recent flight samples (last 60 lines)', block(o.flightTail.trimEnd().split(/\r?\n/).slice(-60).join('\n'))] : []),
+    ...snapshotPart,
     ...(o.scan?.trim() ? ['## A scan of the sim (scan-sim.bat)', block(o.scan.trimEnd().split(/\r?\n/).slice(0, 300).join('\n'))] : [])
   ]
   return { to: `bugs/bug-${when.slice(0, 19).replace(/[:T]/g, '-')}.md`, text: `${parts.join('\n\n')}\n` }
 }
 
+export interface GatherBugExtra {
+  options?: Choices
+  airport?: string | null
+  atMs?: number
+  surface?: 'asphalt' | 'concrete'
+  hours?: readonly HourRecord[]
+}
+
 /** Gathers what a bug file needs from the mod's folder. */
-export function gatherBug(root: string, community: string, what: string, now = new Date()): ReportFile {
+export function gatherBug(root: string, community: string, what: string, now = new Date(), extra: GatherBugExtra = {}): ReportFile {
   const text = (file: string): string => {
     try {
       return fs.readFileSync(file, 'utf8')
@@ -154,15 +309,64 @@ export function gatherBug(root: string, community: string, what: string, now = n
   }
   const flights = path.join(root, 'logs', 'flights')
   let flightReport: string | undefined
+  let flightTail: string | undefined
   try {
-    const newest = fs
-      .readdirSync(flights)
-      .filter((f) => f.endsWith('-report.txt'))
-      .sort()
-      .at(-1)
-    flightReport = newest ? text(path.join(flights, newest)) : undefined
+    const names = fs.readdirSync(flights).sort()
+    const newestReport = names.filter((f) => f.endsWith('-report.txt')).at(-1)
+    flightReport = newestReport ? text(path.join(flights, newestReport)) : undefined
+    const newestJsonl = names.filter((f) => f.startsWith('flight-') && f.endsWith('.jsonl')).at(-1)
+    if (newestJsonl) {
+      const rawTail = text(path.join(flights, newestJsonl))
+      if (rawTail.trim()) flightTail = rawTail.trimEnd().split(/\r?\n/).slice(-60).join('\n')
+    }
   } catch {
     flightReport = undefined
+    flightTail = undefined
   }
-  return bugFile({ what, versions: { ...versions(root, community), ...simLines(root) }, runLog: text(path.join(root, 'logs', 'evaporate-run.log')), flightReport, scan: text(path.join(root, 'logs', 'sim-scan.txt')), now })
+  const options = extra.options
+    ? { ...safeChoices(extra.options), look: extra.options.look, power: extra.options.power }
+    : safeOptionsFromDisk(root)
+  const snapshot: ReplaySnapshot | null =
+    extra.hours && extra.hours.length > 0 && extra.airport
+      ? {
+          airport: extra.airport.toUpperCase(),
+          at: new Date(extra.atMs ?? now.getTime()).toISOString(),
+          surface: extra.surface ?? 'asphalt',
+          options: safeChoices(options),
+          hours: extra.hours.slice(-72)
+        }
+      : readWeatherSnapshot(root, { airport: extra.airport, atMs: extra.atMs, surface: extra.surface, options })
+  return bugFile({
+    what,
+    versions: { ...versions(root, community), ...simLines(root) },
+    options,
+    runLog: text(path.join(root, 'logs', 'evaporate-run.log')),
+    flightReport,
+    flightTail,
+    snapshot,
+    includeSnapshot: true,
+    scan: text(path.join(root, 'logs', 'sim-scan.txt')),
+    now
+  })
+}
+
+/** Saves a scrubbed bug file locally under logs/bugs/ and returns a safe relative path for the tablet. */
+export function saveLocalBug(
+  root: string,
+  community: string,
+  what: string,
+  clean = scrubber(),
+  extra: GatherBugExtra = {},
+  now = new Date()
+): { ok: boolean; file?: string; words: string } {
+  try {
+    const file = gatherBug(root, community, what, now, extra)
+    const full = path.join(root, 'logs', file.to)
+    fs.mkdirSync(path.dirname(full), { recursive: true })
+    fs.writeFileSync(full, clean(file.text))
+    const rel = `logs/${file.to}`
+    return { ok: true, file: rel, words: `Saved ${rel}. Personal details were removed.` }
+  } catch (e) {
+    return { ok: false, words: `Could not save bug file: ${clean((e as Error).message)}` }
+  }
 }

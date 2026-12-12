@@ -16,6 +16,7 @@
  * reportsRepo: a folder linked to your own GitHub repository; each flight's log, and a bug file if the mod fails, go
  * there with personal details taken out (see reports.ts).
  */
+import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -25,11 +26,12 @@ import { distanceKm } from '../geo.ts'
 import { createLog } from '../log.ts'
 import { createFetchText } from '../net.ts'
 import type { Recipe } from '../recipe.ts'
-import { gatherBug, scrubber, share } from '../reports.ts'
+import { GITHUB_BUG_FORM_URL, gatherBug, saveLocalBug, scrubber, share } from '../reports.ts'
 import { checkPlan, parseSimbrief, planProblem, simbriefUrl, type Plan } from '../simbrief.ts'
+import { SNOW_CONFIG, airportAirC, applySnowPatches, buildSnowStatus, isSimSnow, livePavementC } from '../snow.ts'
 import type { AirportRef } from '../types.ts'
 import { ASPHALT, BIG_PUDDLE_MIN, CONCRETE, MOD_MODEL, type Surface } from '../wetness.ts'
-import { choicesFromSettings, speedParams, type Choices, type DryingSpeed, type GroundFor, type HeldLook, type PuddleLook } from './choices.ts'
+import { choicesFromSettings, speedParams, type Choices, type DryingSpeed, type GroundFor, type HeldLook, type PuddleLook, type SnowPatches } from './choices.ts'
 import { carriedTarget, clockWords, decide, decideHeld, decidePaused, firstSet, followable, followClock, groundMoment, groundValue, isRain, lookupStale, NO_RAIN, rainPlace, rememberRain, SIM_DATE_MAX_OFFSET_HOURS, SIM_DEFAULTS, targetAt, wasWiped, waterValue, type Decision, type DryingClock, type RainMemory, type Reading, type Settings, type Target } from './controller.ts'
 import { startEngine, type Engine } from './engine.ts'
 import { FlightLog } from './flightlog.ts'
@@ -66,8 +68,19 @@ if (value('--ground') !== undefined) choices.groundFor = value('--ground') === '
 if (value('--clock') !== undefined) choices.drying = value('--clock') === 'real' ? 'real' : 'sim'
 
 const status = newStatus()
+try {
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as { version?: string }
+  if (typeof pkg.version === 'string' && pkg.version) status.version = pkg.version
+} catch {
+  // keep default version from newStatus()
+}
 status.options = { ...choices }
 status.drying = choices.drying
+const bugContext: { airport: string | null; atMs: number | undefined; surface: 'asphalt' | 'concrete' } = {
+  airport: null,
+  atMs: undefined,
+  surface: 'asphalt'
+}
 fs.mkdirSync(path.dirname(logFile), { recursive: true })
 function say(text: string): void {
   const line = `${new Date().toTimeString().slice(0, 8)}  ${text}`
@@ -146,7 +159,12 @@ async function sendFlightLog(flight: FlightLog): Promise<void> {
 /** A bug file in your reports folder when the mod itself fails. */
 async function sendBug(what: string): Promise<void> {
   if (!settings.reportsRepo || !service) return
-  const file = gatherBug(root, community, what)
+  const file = gatherBug(root, community, what, new Date(), {
+    options: choices,
+    airport: bugContext.airport,
+    atMs: bugContext.atMs,
+    surface: bugContext.surface
+  })
   const done = await share(settings.reportsRepo, [file], `Bug: ${what.split('\n')[0]!.slice(0, 60)}`, clean)
   say(`Bug file ${path.basename(file.to)}: ${done.words}`)
 }
@@ -159,31 +177,88 @@ const deps = { fetchText, log: createLog({ write: () => {} }), cache: diskCache(
  * heavy rain leaves big puddles in the low spots, and the puddles drain away whatever the weather (since 1.2.1). The drying
  * and the drainage run at the speed the pilot chose (half, normal, double).
  */
-const modelFor = (surface: Surface, speed: DryingSpeed) => ({ ...MOD_MODEL, surface, ...speedParams(speed, MOD_MODEL.deepMaxMmH) })
+const modelFor = (surface: Surface, speed: DryingSpeed, realSnow: Choices['realSnow']) => ({
+  ...MOD_MODEL,
+  surface,
+  ...speedParams(speed, MOD_MODEL.deepMaxMmH),
+  realSnow: realSnow === 'on'
+})
 
 /**
  * The ground at an airport from its own weather, as values the controller can follow. With a `weatherClock` the values after
  * the moment the ground was set follow the weather of the sim's time of day (see weatherByClock), on the same timeline.
  * `mode` "sim": `atMs` is the sim's own date and time, which may be years ago: the weather then comes from the archives.
  */
-async function targetFor(airport: AirportRef, atMs: number, kind: Target['kind'], surface: Surface, weatherClock: DryingClock | null, how: { speed: DryingSpeed; puddles: PuddleLook }, mode: GroundFor): Promise<{ target: Target | null; recipe: Recipe; puddles: Target['points'] }> {
+async function targetFor(
+  airport: AirportRef,
+  atMs: number,
+  kind: Target['kind'],
+  surface: Surface,
+  weatherClock: DryingClock | null,
+  how: { speed: DryingSpeed; puddles: PuddleLook; realSnow: Choices['realSnow']; snowPatches: SnowPatches },
+  mode: GroundFor
+): Promise<{
+  target: Target | null
+  recipe: Recipe
+  puddles: Target['points']
+  depthCm: number | null
+  snowDataMissing: boolean
+  snowMm: Target['points']
+  iceMm: Target['points']
+  meltMmH: Target['points']
+}> {
   const recipe = await recipeFor(airport.icao, atMs, deps, {
     airport,
     role: kind === 'arrival' ? 'destination' : 'departure',
-    ground: modelFor(surface, how.speed),
+    ground: modelFor(surface, how.speed, how.realSnow),
     weatherClock,
     ...(mode === 'sim' ? { maxClockOffsetHours: SIM_DATE_MAX_OFFSET_HOURS } : {})
   })
   const leg = recipe.legs[0]
-  if (recipe.status !== 'ok' || !leg) return { target: null, recipe, puddles: [] }
-  // `how` is what the pilot chose for the drying speed (in the model above) and for the look of the big puddles (in the values)
+  if (recipe.status !== 'ok' || !leg) {
+    return { target: null, recipe, puddles: [], depthCm: null, snowDataMissing: false, snowMm: [], iceMm: [], meltMmH: [] }
+  }
+  const realSnowOn = how.realSnow === 'on'
+  const depthCm = leg.snow?.depthCm ?? null
+  const snowDataMissing = depthCm === null
+  const depthSnow = (depthCm ?? 0) >= SNOW_CONFIG.lyingMinCm
+  const snowNow = realSnowOn && ((leg.ground.snowMm ?? 0) > 0 || depthSnow)
+  const valOf = (wetShare: number, puddleShare: number, filmMm: number, deepShare: number | undefined, snowMm: number | undefined, fallbackSnow: boolean): number => {
+    const raw = groundValue(wetShare, puddleShare, filmMm, deepShare, how.puddles)
+    if (!realSnowOn) return raw
+    const lying = (snowMm ?? 0) > 0 || fallbackSnow
+    return applySnowPatches(raw, lying, how.snowPatches)
+  }
+  // `how` is what the pilot chose for the drying speed (in the model above), big puddles and Real Snow wet patches (in the values)
   const points = followable([
-    { t: atMs, v: groundValue(leg.ground.wetShare, leg.ground.puddleShare, leg.ground.filmMm, leg.ground.deepShare, how.puddles) },
-    ...leg.later.map((l) => ({ t: Date.parse(l.at), v: groundValue(l.wetShare, l.puddleShare, l.filmMm, l.deepShare, how.puddles) }))
+    { t: atMs, v: valOf(leg.ground.wetShare, leg.ground.puddleShare, leg.ground.filmMm, leg.ground.deepShare, leg.ground.snowMm, depthSnow) },
+    ...leg.later.map((l) => ({ t: Date.parse(l.at), v: valOf(l.wetShare, l.puddleShare, l.filmMm, l.deepShare, l.snowMm, false) }))
   ])
   // how much of the big puddles is left over the same moments, for the tablet (not followed: it only tells)
   const puddles = [{ t: atMs, v: leg.ground.deepShare }, ...leg.later.map((l) => ({ t: Date.parse(l.at), v: l.deepShare }))].flatMap((p) => (p.v === undefined ? [] : [{ t: p.t, v: p.v }]))
-  return { target: { icao: airport.icao, kind, points }, recipe, puddles }
+  // pavement and weather air temperature over the same moments, so the once-a-second loop has the live pavement temperature
+  const pavement = [{ t: atMs, v: leg.ground.pavementC }, ...leg.later.map((l) => ({ t: Date.parse(l.at), v: l.pavementC }))].flatMap((p) => (typeof p.v === 'number' ? [{ t: p.t, v: p.v }] : []))
+  const air = [{ t: atMs, v: leg.ground.airC }, ...leg.later.map((l) => ({ t: Date.parse(l.at), v: l.airC }))].flatMap((p) => (typeof p.v === 'number' ? [{ t: p.t, v: p.v }] : []))
+  const snowMm = [{ t: atMs, v: leg.ground.snowMm }, ...leg.later.map((l) => ({ t: Date.parse(l.at), v: l.snowMm }))].flatMap((p) => (typeof p.v === 'number' ? [{ t: p.t, v: p.v }] : []))
+  const iceMm = [{ t: atMs, v: leg.ground.iceMm }, ...leg.later.map((l) => ({ t: Date.parse(l.at), v: l.iceMm }))].flatMap((p) => (typeof p.v === 'number' ? [{ t: p.t, v: p.v }] : []))
+  const meltMmH = [{ t: atMs, v: leg.ground.meltMmH }, ...leg.later.map((l) => ({ t: Date.parse(l.at), v: l.meltMmH }))].flatMap((p) => (typeof p.v === 'number' ? [{ t: p.t, v: p.v }] : []))
+  return {
+    target: {
+      icao: airport.icao,
+      kind,
+      points,
+      ...(pavement.length > 0 ? { pavement } : {}),
+      ...(air.length > 0 ? { air } : {}),
+      snowLying: snowNow
+    },
+    recipe,
+    puddles,
+    depthCm,
+    snowDataMissing,
+    snowMm,
+    iceMm,
+    meltMmH
+  }
 }
 
 /** The calculator's words about the ground (without its advice about rain bursts), plus any snow message. */
@@ -207,6 +282,14 @@ interface Looked {
   mode: GroundFor
   /** The share of the big puddles' depth left at that airport over the same moments as the target's points (empty: none). */
   puddles: Target['points']
+  /** Snow depth at that airport, cm (null when the weather model gave none). */
+  depthCm: number | null
+  /** True when the look-up finished cleanly without snow depth data. */
+  snowDataMissing: boolean
+  /** Snow store (mm), ice store (mm) and melt rate (mm/h) over the same moments as the target's points. */
+  snowMm: Target['points']
+  iceMm: Target['points']
+  meltMmH: Target['points']
 }
 
 /** What the tablet says under "Waiting" while no flight is loaded. */
@@ -241,6 +324,26 @@ async function main(): Promise<void> {
   const closeStatus = await serveStatus(status, STATUS_PORT, {
     choose: keeper.choose,
     simbrief: keeper.setSimbrief,
+    bugReport: () => {
+      const done = saveLocalBug(root, community, 'Reported from tablet app', clean, {
+        options: choices,
+        airport: bugContext.airport,
+        atMs: bugContext.atMs,
+        surface: bugContext.surface
+      })
+      if (done.ok && done.file) say(`Saved bug file ${done.file}.`)
+      return done
+    },
+    openReportForm: () => {
+      try {
+        const child = spawn('cmd', ['/c', 'start', '', GITHUB_BUG_FORM_URL], { detached: true, stdio: 'ignore', windowsHide: true })
+        child.unref()
+        say('Opened the GitHub report form in your browser.')
+        return { ok: true, url: GITHUB_BUG_FORM_URL, words: 'Opened the GitHub report form in your browser.' }
+      } catch (e) {
+        return { ok: false, words: `Could not open the browser: ${(e as Error).message}` }
+      }
+    },
     // a bug file then shows whether the tablet app could reach the mod
     seen: (agent) => note(`The status was asked for the first time (normally by the tablet app), by: ${agent || 'a program that gives no name'}`)
   })
@@ -331,10 +434,9 @@ async function run(sim: SimLink, engine: Engine, flight: FlightLog, stopped: () 
   const lookUp = (slot: 'here' | 'arrival', airport: AirportRef, surface: Surface, when: number, weatherClock: DryingClock | null, mode: GroundFor): Looked => {
     const l = looked.get(slot)
     const weather = weatherClockKey(weatherClock)
-    // what the pilot chose for the drying speed and the look of the big puddles, and what the ground is set for (the real
-    // time or the sim's date): a change makes the points wrong at once
-    const how = { speed: choices.speed, puddles: choices.puddles }
-    const options = `${how.speed}|${how.puddles}|${mode}`
+    // what the pilot chose for the drying speed, big puddles, Real Snow and what the ground is set for: a change makes the points wrong at once
+    const how = { speed: choices.speed, puddles: choices.puddles, realSnow: choices.realSnow, snowPatches: choices.snowPatches }
+    const options = `${how.speed}|${how.puddles}|${how.realSnow}|${how.snowPatches}|${mode}`
     // a changed weather clock (the sim's time was set to another hour) makes the points wrong, but not more than one look-up in 20 seconds
     const clockChanged = l !== undefined && l.weather !== weather && Date.now() - l.at >= 20_000
     const optionsChanged = l !== undefined && l.options !== options
@@ -344,13 +446,33 @@ async function run(sim: SimLink, engine: Engine, flight: FlightLog, stopped: () 
     // made for the same moment: the ground of the real time is not the ground of the sim's date)
     const same = l?.icao === airport.icao && l.mode === mode ? l : [...looked.values()].find((x) => x.icao === airport.icao && x.target !== null && x.mode === mode)
     const target = carriedTarget(same ? [same] : [], airport.icao, slot)
-    const entry: Looked = { icao: airport.icao, at: Date.now(), target, dryingMmH: same?.dryingMmH, busy: true, weather, options, mode, puddles: same?.puddles ?? [] }
+    const entry: Looked = {
+      icao: airport.icao,
+      at: Date.now(),
+      target,
+      dryingMmH: same?.dryingMmH,
+      busy: true,
+      weather,
+      options,
+      mode,
+      puddles: same?.puddles ?? [],
+      depthCm: same?.depthCm ?? null,
+      snowDataMissing: same?.snowDataMissing ?? false,
+      snowMm: same?.snowMm ?? [],
+      iceMm: same?.iceMm ?? [],
+      meltMmH: same?.meltMmH ?? []
+    }
     looked.set(slot, entry)
     say(mode === 'sim' ? `Looking up the weather of the days before your sim's date (${new Date(atMs).toISOString().slice(0, 16).replace('T', ' ')} UTC) at ${airport.icao} ...` : `Looking up the weather of the last days at ${airport.icao} ...`)
     targetFor(airport, atMs, slot, surface, weatherClock, how, mode)
-      .then(({ target, recipe, puddles }) => {
+      .then(({ target, recipe, puddles, depthCm, snowDataMissing, snowMm, iceMm, meltMmH }) => {
         entry.target = target
         entry.puddles = puddles
+        entry.depthCm = depthCm
+        entry.snowDataMissing = snowDataMissing
+        entry.snowMm = snowMm
+        entry.iceMm = iceMm
+        entry.meltMmH = meltMmH
         entry.dryingMmH = recipe.legs[0]?.ground.dryingMmPerHour
         say(describe(recipe))
         // one plain line when a weather service did not answer and something else covered for it (not for a sim date more than
@@ -396,6 +518,8 @@ async function run(sim: SimLink, engine: Engine, flight: FlightLog, stopped: () 
   let lastChoices = JSON.stringify(choices)
   /** Whether the ground follows the weather (auto), is held at a look, or Evaporate is paused. */
   let lastControl: 'auto' | 'held' | 'paused' = 'auto'
+  /** Last Real Snow status key logged to the Latest list, so snow lines appear once per change. */
+  let lastSnowNote = ''
 
   while (!stopped() && engine.alive && (Date.now() - started) / 1000 < runSeconds) {
     await sleep(1000)
@@ -523,9 +647,26 @@ async function run(sim: SimLink, engine: Engine, flight: FlightLog, stopped: () 
 
     // the sim's rain, kept for the airport it fell on and dried by that airport's weather (not kept while paused or held:
     // the sim's own ground, or the held look, rules then)
+    const targetTime = target?.kind === 'arrival' ? arrivalMs : when
+    const realSnowOn = choices.realSnow === 'on'
+    const modelPav = target?.pavement && target.pavement.length > 0 ? targetAt(target.pavement, targetTime) : null
+    const modelAir = target?.air && target.air.length > 0 ? targetAt(target.air, targetTime) : null
+    const pavementC = livePavementC(modelPav, modelAir, r.tempC, SNOW_CONFIG, r)
     const place = rainPlace(near?.airport.icao ?? null, target)
     const dryingMmH = [...looked.values()].find((l) => l.icao === (place ?? rain.place))?.dryingMmH
-    rain = control === 'auto' ? rememberRain(rain, r, { place, current, dt, dryingMmH, look: choices.puddles, scale: speedParams(choices.speed).dryingScale }) : NO_RAIN
+    rain =
+      control === 'auto'
+        ? rememberRain(rain, r, {
+            place,
+            current,
+            dt,
+            dryingMmH,
+            look: choices.puddles,
+            scale: speedParams(choices.speed).dryingScale,
+            realSnow: realSnowOn,
+            pavementC
+          })
+        : NO_RAIN
     const raining = isRain(r)
 
     const first = control === 'auto' && firstSet(parked, target, setFor, r)
@@ -534,7 +675,16 @@ async function run(sim: SimLink, engine: Engine, flight: FlightLog, stopped: () 
     let d: Decision
     if (control === 'paused') d = decidePaused()
     else if (control === 'held') d = decideHeld(choices.look as HeldLook, current)
-    else d = decide({ ...r, simMs: target?.kind === 'arrival' ? arrivalMs : when }, current, target, { dt, first, simGround: waterValue(rain.water, choices.puddles) })
+    else {
+      d = decide({ ...r, simMs: targetTime }, current, target, {
+        dt,
+        first,
+        simGround: waterValue(rain.water, choices.puddles),
+        realSnow: realSnowOn,
+        snowLying: target?.snowLying ?? false,
+        pavementC
+      })
+    }
     if (d.settings.wet !== applied.wet || d.settings.dry !== applied.dry) {
       await engine.set(d.settings)
       applied = d.settings
@@ -549,16 +699,47 @@ async function run(sim: SimLink, engine: Engine, flight: FlightLog, stopped: () 
     // while paused nothing is given, so the sim's own changes are not taken for a wipe
     given = control === 'paused' ? null : ground
     const where = near ? near.airport.icao : null
+    bugContext.airport = where ?? plan?.destination.icao ?? bugContext.airport
+    bugContext.atMs = targetTime
+    bugContext.surface = surface === CONCRETE ? 'concrete' : 'asphalt'
     // what is left of the big puddles here, as the weather of this airport says (only for the tablet to show)
     const here = near ? looked.get('here') : undefined
-    const left = here && here.icao === near?.airport.icao && here.puddles.length > 0 ? targetAt(here.puddles, when) : 0
+    const hereMatch = here && here.icao === near?.airport.icao ? here : undefined
+    const left = hereMatch && hereMatch.puddles.length > 0 ? targetAt(hereMatch.puddles, when) : 0
+    const statusPuddles = choices.puddles !== 'off' && left >= BIG_PUDDLE_MIN ? Math.round(left * 100) / 100 : null
+    const snowing = isSimSnow(r)
+    const simWantedWet = snowing && d.want !== null && current > d.want + 0.02
+    const hereSnowMm = hereMatch && hereMatch.snowMm.length > 0 ? targetAt(hereMatch.snowMm, when) : 0
+    const hereIceMm = hereMatch && hereMatch.iceMm.length > 0 ? targetAt(hereMatch.iceMm, when) : 0
+    const hereMeltMmH = hereMatch && hereMatch.meltMmH.length > 0 ? targetAt(hereMatch.meltMmH, when) : 0
+    // the weather's air when the sim's is from elsewhere (high up, or still the last airport's right after a move)
+    const hereAirC = airportAirC(modelAir, r.tempC, SNOW_CONFIG, r)
+    const snowStatus = buildSnowStatus({
+      airport: where,
+      realSnow: choices.realSnow,
+      paused: control === 'paused',
+      manualLook: choices.look,
+      ground,
+      want: d.want,
+      puddles: statusPuddles,
+      depthCm: hereMatch?.depthCm ?? null,
+      snowDataMissing: hereMatch?.snowDataMissing ?? false,
+      airC: hereAirC,
+      pavementC,
+      meltMmH: hereMeltMmH,
+      snowing,
+      snowRateMmH: r.rateMmH,
+      simWantedWet,
+      reason: d.reason
+    })
     Object.assign(status, {
       airport: where,
       ground,
       want: d.want,
       reason: d.reason,
       // nothing to tell when the pilot chose to ignore the big puddles
-      puddles: choices.puddles !== 'off' && left >= BIG_PUDDLE_MIN ? Math.round(left * 100) / 100 : null,
+      puddles: statusPuddles,
+      snow: snowStatus,
       drying: choices.drying,
       groundMode: moment.mode,
       moment: moment.mode === 'sim' ? new Date(when).toISOString() : null,
@@ -572,6 +753,22 @@ async function run(sim: SimLink, engine: Engine, flight: FlightLog, stopped: () 
       simWet: r.condition,
       updated: new Date().toISOString()
     })
+    const snowKey = `${where ?? ''}|${snowStatus.mode}|${simWantedWet ? 1 : 0}`
+    if (snowKey !== lastSnowNote) {
+      lastSnowNote = snowKey
+      const place = where ?? 'In flight'
+      const cm = hereMatch?.depthCm
+      const cmText = cm !== null && cm !== undefined ? `${cm < 10 ? cm.toFixed(1) : Math.round(cm)} cm` : ''
+      if (snowStatus.mode === 'snowing' && pavementC <= 0 && simWantedWet) {
+        say(`${place}: snowing, the sim set the ground wet, held at ${ground.toFixed(1)}.`)
+      } else if (snowStatus.mode === 'frozen' && cmText) {
+        say(`${place}: snow ${cmText} at ${Math.round(hereAirC)} C, ground kept dry so the snow shows.`)
+      } else if (snowStatus.mode === 'freezing' && cmText) {
+        say(`${place}: snow ${cmText} at ${Math.round(hereAirC)} C, ground kept at ${ground.toFixed(1)} so the snow shows.`)
+      } else if (snowStatus.mode === 'thawing' && cmText) {
+        say(`${place}: snow ${cmText} melting at ${Math.round(hereAirC)} C, melt water wets the ground.`)
+      }
+    }
     if (d.reason !== lastReason || Date.now() - lastSaid > 5 * 60_000) {
       lastReason = d.reason
       lastSaid = Date.now()
@@ -579,7 +776,24 @@ async function run(sim: SimLink, engine: Engine, flight: FlightLog, stopped: () 
     }
     if (Date.now() - lastSample >= 10_000) {
       lastSample = Date.now()
-      flight.sample({ simTime: new Date(r.simMs).toISOString(), airport: where, onGround: r.onGround, aglFt: Math.round(r.aglFt), ground, want: d.want, reason: d.reason, simWet: r.condition, rainMmH: r.rateMmH })
+      flight.sample({
+        simTime: new Date(r.simMs).toISOString(),
+        airport: where,
+        onGround: r.onGround,
+        aglFt: Math.round(r.aglFt),
+        ground,
+        want: d.want,
+        reason: d.reason,
+        simWet: r.condition,
+        rainMmH: r.rateMmH,
+        tempC: Math.round(r.tempC * 10) / 10,
+        pavementC: Math.round(pavementC * 10) / 10,
+        precipState: r.precipState,
+        snowMm: Math.round(hereSnowMm * 100) / 100,
+        iceMm: Math.round(hereIceMm * 100) / 100,
+        meltMmH: Math.round(hereMeltMmH * 100) / 100,
+        realSnow: choices.realSnow
+      })
     }
   }
 }

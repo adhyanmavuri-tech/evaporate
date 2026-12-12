@@ -1,0 +1,64 @@
+name: Beta bug report (2.0)
+description: Report a ground or snow issue in the Evaporate 2.0 beta
+title: "[2.0 beta] "
+labels: ["beta-2.0"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing the **Evaporate 2.0 beta (Real Wet Ground + Real Snow)**!
+        Personal details (Windows user name, computer name, email, SimBrief name) are already removed from the bug file before it is saved.
+
+  - type: input
+    id: airport
+    attributes:
+      label: Airport ICAO
+      description: Which airport were you at or flying to?
+      placeholder: e.g. EFHK, ESSA, CYYZ, KLAX
+    validations:
+      required: true
+
+  - type: dropdown
+    id: weather_mode
+    attributes:
+      label: Sim weather mode
+      options:
+        - Live Weather
+        - Custom weather
+        - Not sure
+    validations:
+      required: true
+
+  - type: dropdown
+    id: ground_look
+    attributes:
+      label: What the ground looked like in the sim
+      options:
+        - Dry
+        - Damp
+        - Wet
+        - Big puddles / soaked
+        - Snow covered (dry)
+        - Snow with wet patches
+        - Snow disappeared / got covered by wet ground
+        - Other (explain below)
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: What happened and what you expected
+      description: Tell us what looked wrong on the apron, taxiway, or runway (or in the tablet app).
+      placeholder: e.g. At EFHK it was -4 C with snow on the ground, but the apron looked completely wet.
+    validations:
+      required: true
+
+  - type: textarea
+    id: bug_file
+    attributes:
+      label: Bug file and optional screenshot
+      description: Drag and drop the saved `.md` file from your Evaporate folder's `logs\bugs\` folder here (and a screenshot if you took one).
+      placeholder: Drop bug-YYYY-MM-DD-HH-MM-SS.md here...
+    validations:
+      required: false

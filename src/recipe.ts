@@ -94,6 +94,16 @@ export interface Later {
   deepShare?: number
   /** Water still lying on the ground then, mm. */
   filmMm: number
+  /** Pavement temperature then, C (when the heat-memory model is used). */
+  pavementC?: number | null
+  /** Air temperature of that hour, C. */
+  airC?: number
+  /** Water stored in lying snow then, mm (Real Snow only). */
+  snowMm?: number
+  /** Water frozen as ice on the pavement then, mm (Real Snow only). */
+  iceMm?: number
+  /** Melt rate then, mm per hour (Real Snow only). */
+  meltMmH?: number
   simWetness: number
   change: 'drying' | 'wetting' | 'hold'
   /** For drying: seconds of DrySpeed 0.001 since the step before. */
@@ -119,6 +129,16 @@ export interface LegRecipe {
     deepMm?: number
     dryingMmPerHour: number
     frozen: boolean
+    /** Pavement temperature now, C (when the heat-memory model is used). */
+    pavementC?: number | null
+    /** Air temperature now, C. */
+    airC?: number
+    /** Water stored in lying snow now, mm (Real Snow only). */
+    snowMm?: number
+    /** Water frozen as ice on the pavement now, mm (Real Snow only). */
+    iceMm?: number
+    /** Melt rate now, mm per hour (Real Snow only). */
+    meltMmH?: number
     look: Look
     lastRain: { endedAt: string; hoursBefore: number; mm: number } | null
   }
@@ -297,6 +317,11 @@ function laterOf(leg: LegGround, startW: number, cal: SimCalibration): Later[] {
       puddleShare: round(s.puddle),
       ...(s.deep !== undefined ? { deepShare: round(s.deep) } : {}),
       filmMm: round(s.filmMm, 3),
+      ...(s.pavementC !== null ? { pavementC: round(s.pavementC, 2) } : {}),
+      ...(s.airC !== undefined ? { airC: round(s.airC, 2) } : {}),
+      ...(s.snowMm !== undefined ? { snowMm: round(s.snowMm, 2) } : {}),
+      ...(s.iceMm !== undefined ? { iceMm: round(s.iceMm, 2) } : {}),
+      ...(s.meltMmH !== undefined ? { meltMmH: round(s.meltMmH, 3) } : {}),
       simWetness: round(w, 3),
       change
     }
@@ -364,6 +389,11 @@ export function buildRecipe(input: BuildInput): Recipe {
       ...(s.deep !== undefined ? { deepMm: round(s.deepMm ?? 0, 3) } : {}),
       dryingMmPerHour: round(s.evapMmH),
       frozen: s.frozen,
+      ...(s.pavementC !== null ? { pavementC: round(s.pavementC, 2) } : {}),
+      ...(s.airC !== undefined ? { airC: round(s.airC, 2) } : {}),
+      ...(s.snowMm !== undefined ? { snowMm: round(s.snowMm, 2) } : {}),
+      ...(s.iceMm !== undefined ? { iceMm: round(s.iceMm, 2) } : {}),
+      ...(s.meltMmH !== undefined ? { meltMmH: round(s.meltMmH, 3) } : {}),
       look: lookOf(s),
       lastRain: leg.lastRain ? { endedAt: toIso(leg.lastRain.endMs), hoursBefore: round((leg.atMs - leg.lastRain.endMs) / HOUR_MS, 1), mm: round(leg.lastRain.mm) } : null
     }
