@@ -163,7 +163,7 @@ export function buildRwycc(input: RwyccInput, cfg: RwyccConfig = RWYCC_CONFIG): 
     if (input.manualLook === 'dry') return pack(input, side(6, 'Dry'), side(6, 'Dry'), 'Ground look held dry by hand.')
     if (input.manualLook === 'damp') return pack(input, side(5, 'Wet'), side(5, 'Wet'), 'Ground look held damp by hand.')
     if (input.manualLook === 'wet') return pack(input, side(5, 'Wet'), side(5, 'Wet'), 'Ground look held wet by hand.')
-    return pack(input, side(5, 'Wet'), side(2, 'Standing Water 3 mm'), 'Ground look held soaked by hand.')
+    return pack(input, side(5, 'Wet'), side(2, 'Standing Water (3 mm)'), 'Ground look held soaked by hand.')
   }
 
   const effAirC = input.airC ?? input.pavementC ?? 10
@@ -189,13 +189,17 @@ export function buildRwycc(input: RwyccInput, cfg: RwyccConfig = RWYCC_CONFIG): 
   if (activeSnow) {
     if (effPavC > 0) {
       if (input.snowRateMmH >= cfg.heavyWetSnowMmH || input.puddleMm >= cfg.slushPuddleMm || input.ground >= cfg.slushGroundMin) {
-        const slush = side(2, 'Slush (>3 mm)')
+        const slush = side(2, 'Slush (6 mm)')
         return pack(input, slush, slush, 'Snow melting on warm pavement builds slush.')
       }
       const wetSnow = side(3, 'Wet Snow (>3 mm)')
       return pack(input, wetSnow, wetSnow, 'Falling snow on warm pavement leaves wet snow.')
     }
-    const drySnow = side(3, 'Dry Snow (>3 mm)')
+    if (effAirC <= cfg.coldCompactedMaxC) {
+      const compacted = side(4, 'Compacted Snow')
+      return pack(input, compacted, compacted, 'Cold snowfall at or below -15 C compacts on the runway.')
+    }
+    const drySnow = side(3, 'Dry Snow')
     return pack(input, drySnow, drySnow, 'Active snowfall leaves loose dry snow on the runway.')
   }
 
@@ -204,7 +208,7 @@ export function buildRwycc(input: RwyccInput, cfg: RwyccConfig = RWYCC_CONFIG): 
     const thawing = effPavC > 0 && (input.meltMmH > 0 || input.ground >= 3.7 || input.puddleMm >= 0.3)
     if (thawing) {
       if (input.meltMmH >= cfg.slushMeltMmH || input.puddleMm >= cfg.slushPuddleMm || input.ground >= cfg.slushGroundMin) {
-        const slush = side(2, 'Slush (>3 mm)')
+        const slush = side(2, 'Slush (6 mm)')
         return pack(input, slush, slush, 'Thawing snow leaves slush and standing melt water.')
       }
       const wetSnow = side(3, 'Wet Snow (>3 mm)')
@@ -220,15 +224,12 @@ export function buildRwycc(input: RwyccInput, cfg: RwyccConfig = RWYCC_CONFIG): 
 
   // 5. Active liquid rain (above freezing) — grooved vs. non-grooved drainage matters most here
   if (raining) {
-    if (input.rainMmH >= cfg.downpourRainMmH) {
-      const deep = side(2, 'Standing Water 6 mm')
-      return pack(input, deep, deep, 'Downpour overwhelms grooved and non-grooved drainage.')
-    }
     if (input.rainMmH >= cfg.heavyRainMmH) {
-      return pack(input, side(2, 'Standing Water 3 mm'), side(2, 'Standing Water 6 mm'), 'Heavy rain exceeds 3 mm on both grooved and non-grooved runways.')
+      const deep = side(2, 'Standing Water (6 mm)')
+      return pack(input, deep, deep, 'Heavy rain overwhelms drainage on both grooved and non-grooved runways.')
     }
     if (input.rainMmH >= cfg.moderateRainMmH || input.puddleMm >= cfg.standingPuddleMm) {
-      return pack(input, side(5, 'Wet'), side(2, 'Standing Water 3 mm'), 'Moderate rain: grooves drain it; non-grooved runways hold standing water.')
+      return pack(input, side(5, 'Wet'), side(2, 'Standing Water (3 mm)'), 'Moderate rain: grooves drain it; non-grooved runways hold standing water.')
     }
     const wet = side(5, 'Wet')
     return pack(input, wet, wet, 'Light rain: runway drainage keeps water under 3 mm.')
@@ -242,7 +243,7 @@ export function buildRwycc(input: RwyccInput, cfg: RwyccConfig = RWYCC_CONFIG): 
 
   // 7. Standing water right after a heavy storm (drains off crowned/grooved runways first)
   if (input.puddleMm >= cfg.standingPuddleMm && input.ground >= cfg.standingGroundMin) {
-    return pack(input, side(5, 'Wet'), side(2, 'Standing Water 3 mm'), 'Standing water still draining off non-grooved pavement.')
+    return pack(input, side(5, 'Wet'), side(2, 'Standing Water (3 mm)'), 'Standing water still draining off non-grooved pavement.')
   }
 
   // 8. Wet, damp, or big puddles remaining in low spots (runway itself has water <= 3 mm)
