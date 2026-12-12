@@ -258,6 +258,39 @@
       '<div style="font-size:19px;line-height:1.35;margin-bottom:14px">' + sentence + '</div>' +
       '<div style="display:flex;flex-wrap:wrap">' + chipsHtml + '</div></div></div>';
   }
+  function rwyccColour(code) {
+    if (code >= 6) return { fg: GREEN, bg: '#0F3D2A' };
+    if (code === 5) return { fg: BLUE, bg: '#0D2E47' };
+    if (code >= 3) return { fg: AMBER, bg: '#3D2A0F' };
+    return { fg: '#FF6B6B', bg: '#3D151B' };
+  }
+  function rwyccSide(title, side, second) {
+    var col = rwyccColour(side.code);
+    return '<div style="flex:1;min-width:0;' + (second ? 'margin-left:12px;' : '') + 'padding:10px 14px;border-radius:12px;background:#0B1526;border:1px solid #22375A">' +
+      '<div style="display:flex;align-items:center;justify-content:space-between">' +
+      '<div style="font-size:13px;font-weight:700;letter-spacing:0.04em;color:' + MUTED + '">' + title + '</div>' +
+      '<div style="padding:2px 10px;border-radius:10px;font-size:15px;font-weight:700;color:' + col.fg + ';background:' + col.bg + ';white-space:nowrap">' + esc(side.codeText) + '</div>' +
+      '</div>' +
+      '<div style="display:flex;align-items:baseline;justify-content:space-between;margin-top:5px">' +
+      '<div style="font-size:18px;font-weight:700;color:#EAF2FB;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-right:8px">' + esc(side.surface) + '</div>' +
+      '<div style="font-size:15px;color:' + MUTED + ';white-space:nowrap;flex-shrink:0">' + esc(side.braking) + '</div>' +
+      '</div></div>';
+  }
+  function rwyccCard(s) {
+    if (s.state === 'sim not supported' || s.state === 'paused' || typeof s.ground !== 'number') return '';
+    var rw = s.rwycc;
+    if (!rw || !rw.grooved || !rw.nonGrooved) return '';
+    var tag = rw.airport ? ' - ' + esc(rw.airport) + (rw.isDestination ? ' (dest)' : '') : '';
+    return '<div data-card="rwycc" style="' + CARD + 'padding:12px 20px 14px 20px;margin-bottom:14px">' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">' +
+      '<div style="font-size:16px;font-weight:700;color:#EAF2FB">Runway condition (RWYCC)' + tag + '</div>' +
+      '<div style="font-size:13px;color:#5E7699;white-space:nowrap">Advisory for EFB performance</div>' +
+      '</div>' +
+      '<div style="display:flex">' +
+      rwyccSide('GROOVED', rw.grooved, false) +
+      rwyccSide('NON-GROOVED', rw.nonGrooved, true) +
+      '</div></div>';
+  }
   function flight(s, ui) {
     // an older mod does not say whether a name is saved, and cannot keep one: no box then
     var row = typeof s.simbriefSaved === 'boolean' ? simbriefRow(s.simbriefSaved, ui) : '';
@@ -335,7 +368,7 @@
     var running = s.state === 'running';
     var state = esc(s.state);
     return header(running ? pill('Running', GREEN, '#0F3D2A') : pill(state.charAt(0).toUpperCase() + state.slice(1), AMBER, '#3D2A0F')) +
-      now(s) + flight(s, ui) + (s.options ? optionsCard(s.options, ui) : '') + activity(s) +
+      now(s) + rwyccCard(s) + flight(s, ui) + (s.options ? optionsCard(s.options, ui) : '') + activity(s) +
       '<div style="font-size:13px;color:#5E7699;margin-top:8px">Weather: airport reports (Iowa State archive) and Open-Meteo.com</div>';
   }
 

@@ -28,6 +28,7 @@ import { createFetchText } from '../net.ts'
 import type { Recipe } from '../recipe.ts'
 import { GITHUB_BUG_FORM_URL, gatherBug, saveLocalBug, scrubber, share } from '../reports.ts'
 import { checkPlan, parseSimbrief, planProblem, simbriefUrl, type Plan } from '../simbrief.ts'
+import { buildRwycc } from '../rwycc.ts'
 import { SNOW_CONFIG, airportAirC, applySnowPatches, buildSnowStatus, isSimSnow, livePavementC } from '../snow.ts'
 import type { AirportRef } from '../types.ts'
 import { ASPHALT, BIG_PUDDLE_MIN, CONCRETE, MOD_MODEL, type Surface } from '../wetness.ts'
@@ -201,6 +202,9 @@ async function targetFor(
   target: Target | null
   recipe: Recipe
   puddles: Target['points']
+  filmMm: Target['points']
+  puddleMm: Target['points']
+  rainMmH: Target['points']
   depthCm: number | null
   snowDataMissing: boolean
   snowMm: Target['points']
@@ -216,7 +220,7 @@ async function targetFor(
   })
   const leg = recipe.legs[0]
   if (recipe.status !== 'ok' || !leg) {
-    return { target: null, recipe, puddles: [], depthCm: null, snowDataMissing: false, snowMm: [], iceMm: [], meltMmH: [] }
+    return { target: null, recipe, puddles: [], filmMm: [], puddleMm: [], rainMmH: [], depthCm: null, snowDataMissing: false, snowMm: [], iceMm: [], meltMmH: [] }
   }
   const realSnowOn = how.realSnow === 'on'
   const depthCm = leg.snow?.depthCm ?? null
@@ -236,6 +240,9 @@ async function targetFor(
   ])
   // how much of the big puddles is left over the same moments, for the tablet (not followed: it only tells)
   const puddles = [{ t: atMs, v: leg.ground.deepShare }, ...leg.later.map((l) => ({ t: Date.parse(l.at), v: l.deepShare }))].flatMap((p) => (p.v === undefined ? [] : [{ t: p.t, v: p.v }]))
+  const filmMm = [{ t: atMs, v: leg.ground.filmMm }, ...leg.later.map((l) => ({ t: Date.parse(l.at), v: l.filmMm }))]
+  const puddleMm = [{ t: atMs, v: leg.ground.puddleMm }, ...leg.later.map((l) => ({ t: Date.parse(l.at), v: l.puddleMm ?? 0 }))]
+  const rainMmH = [{ t: atMs, v: leg.ground.rainMmH ?? 0 }, ...leg.later.map((l) => ({ t: Date.parse(l.at), v: l.rainMmH ?? 0 }))]
   // pavement and weather air temperature over the same moments, so the once-a-second loop has the live pavement temperature
   const pavement = [{ t: atMs, v: leg.ground.pavementC }, ...leg.later.map((l) => ({ t: Date.parse(l.at), v: l.pavementC }))].flatMap((p) => (typeof p.v === 'number' ? [{ t: p.t, v: p.v }] : []))
   const air = [{ t: atMs, v: leg.ground.airC }, ...leg.later.map((l) => ({ t: Date.parse(l.at), v: l.airC }))].flatMap((p) => (typeof p.v === 'number' ? [{ t: p.t, v: p.v }] : []))
@@ -253,6 +260,9 @@ async function targetFor(
     },
     recipe,
     puddles,
+    filmMm,
+    puddleMm,
+    rainMmH,
     depthCm,
     snowDataMissing,
     snowMm,
@@ -282,6 +292,10 @@ interface Looked {
   mode: GroundFor
   /** The share of the big puddles' depth left at that airport over the same moments as the target's points (empty: none). */
   puddles: Target['points']
+  /** Physical water film (mm), standing puddle pocket depth (mm), and model rain rate (mm/h) over time (for RWYCC). */
+  filmMm: Target['points']
+  puddleMm: Target['points']
+  rainMmH: Target['points']
   /** Snow depth at that airport, cm (null when the weather model gave none). */
   depthCm: number | null
   /** True when the look-up finished cleanly without snow depth data. */
@@ -456,6 +470,9 @@ async function run(sim: SimLink, engine: Engine, flight: FlightLog, stopped: () 
       options,
       mode,
       puddles: same?.puddles ?? [],
+      filmMm: same?.filmMm ?? [],
+      puddleMm: same?.puddleMm ?? [],
+      rainMmH: same?.rainMmH ?? [],
       depthCm: same?.depthCm ?? null,
       snowDataMissing: same?.snowDataMissing ?? false,
       snowMm: same?.snowMm ?? [],
@@ -465,9 +482,12 @@ async function run(sim: SimLink, engine: Engine, flight: FlightLog, stopped: () 
     looked.set(slot, entry)
     say(mode === 'sim' ? `Looking up the weather of the days before your sim's date (${new Date(atMs).toISOString().slice(0, 16).replace('T', ' ')} UTC) at ${airport.icao} ...` : `Looking up the weather of the last days at ${airport.icao} ...`)
     targetFor(airport, atMs, slot, surface, weatherClock, how, mode)
-      .then(({ target, recipe, puddles, depthCm, snowDataMissing, snowMm, iceMm, meltMmH }) => {
+      .then(({ target, recipe, puddles, filmMm, puddleMm, rainMmH, depthCm, snowDataMissing, snowMm, iceMm, meltMmH }) => {
         entry.target = target
         entry.puddles = puddles
+        entry.filmMm = filmMm
+        entry.puddleMm = puddleMm
+        entry.rainMmH = rainMmH
         entry.depthCm = depthCm
         entry.snowDataMissing = snowDataMissing
         entry.snowMm = snowMm
@@ -732,6 +752,53 @@ async function run(sim: SimLink, engine: Engine, flight: FlightLog, stopped: () 
       simWantedWet,
       reason: d.reason
     })
+    const hereFilmMm = Math.max(hereMatch && hereMatch.filmMm.length > 0 ? targetAt(hereMatch.filmMm, when) : 0, rain.place === where ? rain.water.filmMm : 0)
+    const herePuddleMm = Math.max(hereMatch && hereMatch.puddleMm.length > 0 ? targetAt(hereMatch.puddleMm, when) : 0, rain.place === where ? rain.water.puddleMm : 0)
+    const arr = !where && plan ? looked.get('arrival') : undefined
+    const arrMatch = arr && arr.icao === plan?.destination.icao && arr.target && arr.target.points.length > 0 ? arr : undefined
+    const arrLeft = arrMatch && arrMatch.puddles.length > 0 ? targetAt(arrMatch.puddles, arrivalMs) : 0
+    const rwyccStatus = where
+      ? buildRwycc({
+          airport: where,
+          realSnow: choices.realSnow,
+          paused: control === 'paused',
+          manualLook: choices.look,
+          ground,
+          filmMm: hereFilmMm,
+          puddleMm: herePuddleMm,
+          puddles: statusPuddles,
+          rainMmH: raining ? r.rateMmH : 0,
+          snowing,
+          snowRateMmH: snowing ? r.rateMmH : 0,
+          depthCm: hereMatch?.depthCm ?? null,
+          snowMm: hereSnowMm,
+          iceMm: hereIceMm,
+          meltMmH: hereMeltMmH,
+          airC: hereAirC,
+          pavementC
+        })
+      : arrMatch
+        ? buildRwycc({
+            airport: arrMatch.icao,
+            isDestination: true,
+            realSnow: choices.realSnow,
+            paused: control === 'paused',
+            manualLook: choices.look,
+            ground: targetAt(arrMatch.target!.points, arrivalMs),
+            filmMm: arrMatch.filmMm.length > 0 ? targetAt(arrMatch.filmMm, arrivalMs) : 0,
+            puddleMm: arrMatch.puddleMm.length > 0 ? targetAt(arrMatch.puddleMm, arrivalMs) : 0,
+            puddles: choices.puddles !== 'off' && arrLeft >= BIG_PUDDLE_MIN ? Math.round(arrLeft * 100) / 100 : null,
+            rainMmH: arrMatch.rainMmH.length > 0 ? targetAt(arrMatch.rainMmH, arrivalMs) : 0,
+            snowing: false,
+            snowRateMmH: 0,
+            depthCm: arrMatch.depthCm,
+            snowMm: arrMatch.snowMm.length > 0 ? targetAt(arrMatch.snowMm, arrivalMs) : 0,
+            iceMm: arrMatch.iceMm.length > 0 ? targetAt(arrMatch.iceMm, arrivalMs) : 0,
+            meltMmH: arrMatch.meltMmH.length > 0 ? targetAt(arrMatch.meltMmH, arrivalMs) : 0,
+            airC: arrMatch.target!.air && arrMatch.target!.air.length > 0 ? targetAt(arrMatch.target!.air, arrivalMs) : null,
+            pavementC: arrMatch.target!.pavement && arrMatch.target!.pavement.length > 0 ? targetAt(arrMatch.target!.pavement, arrivalMs) : null
+          })
+        : null
     Object.assign(status, {
       airport: where,
       ground,
@@ -740,6 +807,7 @@ async function run(sim: SimLink, engine: Engine, flight: FlightLog, stopped: () 
       // nothing to tell when the pilot chose to ignore the big puddles
       puddles: statusPuddles,
       snow: snowStatus,
+      rwycc: rwyccStatus,
       drying: choices.drying,
       groundMode: moment.mode,
       moment: moment.mode === 'sim' ? new Date(when).toISOString() : null,

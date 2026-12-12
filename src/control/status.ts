@@ -6,6 +6,7 @@
 import http from 'node:http'
 import { DEFAULT_CHOICES, type Choices } from './choices.ts'
 import type { SimStatus } from './simbuild.ts'
+import type { RwyccStatus } from '../rwycc.ts'
 import type { SnowStatus } from '../snow.ts'
 
 export const STATUS_PORT = 8791
@@ -33,6 +34,8 @@ export interface Status {
   puddles: number | null
   /** Structured Real Snow display data for the 2.0 beta tablet; null when unavailable. */
   snow?: SnowStatus | null
+  /** Advisory Runway Condition Code (grooved + non-grooved) for aircraft EFB performance calculators; null when unavailable. */
+  rwycc?: RwyccStatus | null
   /** The clock the ground dries by after it is set: the time passing in the sim, or the real time (also in `options`; kept for older tablets). */
   drying: 'sim' | 'real'
   /** What the ground is set for right now: the real time, or the date and time the sim shows (the pilot's choice, unless that date has no weather to follow). */
@@ -65,6 +68,7 @@ export const newStatus = (): Status => ({
   simWet: 0,
   puddles: null,
   snow: null,
+  rwycc: null,
   drying: 'sim',
   groundMode: 'real',
   moment: null,

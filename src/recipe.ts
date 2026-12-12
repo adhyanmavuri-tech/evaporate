@@ -94,6 +94,10 @@ export interface Later {
   deepShare?: number
   /** Water still lying on the ground then, mm. */
   filmMm: number
+  /** Water standing in the puddle pockets then, mm. */
+  puddleMm?: number
+  /** Liquid rain falling in that hour, mm per hour. */
+  rainMmH?: number
   /** Pavement temperature then, C (when the heat-memory model is used). */
   pavementC?: number | null
   /** Air temperature of that hour, C. */
@@ -128,6 +132,8 @@ export interface LegRecipe {
     /** Depth of the water in the big puddles, mm; absent when the model has none. */
     deepMm?: number
     dryingMmPerHour: number
+    /** Liquid rain falling now, mm per hour. */
+    rainMmH?: number
     frozen: boolean
     /** Pavement temperature now, C (when the heat-memory model is used). */
     pavementC?: number | null
@@ -317,6 +323,8 @@ function laterOf(leg: LegGround, startW: number, cal: SimCalibration): Later[] {
       puddleShare: round(s.puddle),
       ...(s.deep !== undefined ? { deepShare: round(s.deep) } : {}),
       filmMm: round(s.filmMm, 3),
+      puddleMm: round(s.puddleMm, 3),
+      ...(s.rainMmH > 0 ? { rainMmH: round(s.rainMmH, 2) } : {}),
       ...(s.pavementC !== null ? { pavementC: round(s.pavementC, 2) } : {}),
       ...(s.airC !== undefined ? { airC: round(s.airC, 2) } : {}),
       ...(s.snowMm !== undefined ? { snowMm: round(s.snowMm, 2) } : {}),
@@ -388,6 +396,7 @@ export function buildRecipe(input: BuildInput): Recipe {
       puddleMm: round(s.puddleMm, 3),
       ...(s.deep !== undefined ? { deepMm: round(s.deepMm ?? 0, 3) } : {}),
       dryingMmPerHour: round(s.evapMmH),
+      ...(s.rainMmH > 0 ? { rainMmH: round(s.rainMmH, 2) } : {}),
       frozen: s.frozen,
       ...(s.pavementC !== null ? { pavementC: round(s.pavementC, 2) } : {}),
       ...(s.airC !== undefined ? { airC: round(s.airC, 2) } : {}),
