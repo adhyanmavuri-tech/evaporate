@@ -7,5 +7,5 @@ using System.Reflection;
 [assembly: AssemblyProduct("Evaporate")]
 [assembly: AssemblyCompany("Evaporate (open source)")]
 [assembly: AssemblyCopyright("Open source: see the licence in the Evaporate folder")]
-[assembly: AssemblyVersion("2.0.0.1")]
-[assembly: AssemblyFileVersion("2.0.0.1")]
+[assembly: AssemblyVersion("2.1.0.0")]
+[assembly: AssemblyFileVersion("2.1.0.0")]

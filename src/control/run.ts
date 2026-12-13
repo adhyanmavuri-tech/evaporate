@@ -382,6 +382,9 @@ async function main(): Promise<void> {
     status.reason = 'Waiting for the sim to start.'
     sim = await patiently(connectSim, 'Waiting for the sim', () => stop)
     void sim.closed.then(end)
+    note('Connected to SimConnect; looking for the sim\'s ground settings...')
+    status.state = 'connecting to the sim'
+    status.reason = 'Connected to the sim; looking for its ground settings.'
     engine = await patiently(startEngine, 'Waiting to reach the sim\'s settings', () => stop)
     noteSim(engine)
     status.state = 'waiting for a flight'

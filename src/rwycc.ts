@@ -228,7 +228,7 @@ export function buildRwycc(input: RwyccInput, cfg: RwyccConfig = RWYCC_CONFIG): 
       const deep = side(2, 'Standing Water (6 mm)')
       return pack(input, deep, deep, 'Heavy rain overwhelms drainage on both grooved and non-grooved runways.')
     }
-    if (input.rainMmH >= cfg.moderateRainMmH || input.puddleMm >= cfg.standingPuddleMm) {
+    if (input.rainMmH >= cfg.moderateRainMmH) {
       return pack(input, side(5, 'Wet'), side(2, 'Standing Water (3 mm)'), 'Moderate rain: grooves drain it; non-grooved runways hold standing water.')
     }
     const wet = side(5, 'Wet')
@@ -241,19 +241,14 @@ export function buildRwycc(input: RwyccInput, cfg: RwyccConfig = RWYCC_CONFIG): 
     return pack(input, frost, frost, 'Thin frost on freezing pavement.')
   }
 
-  // 7. Standing water right after a heavy storm (drains off crowned/grooved runways first)
-  if (input.puddleMm >= cfg.standingPuddleMm && input.ground >= cfg.standingGroundMin) {
-    return pack(input, side(5, 'Wet'), side(2, 'Standing Water (3 mm)'), 'Standing water still draining off non-grooved pavement.')
-  }
-
-  // 8. Wet, damp, or big puddles remaining in low spots (runway itself has water <= 3 mm)
+  // 7. Wet, damp, or apron puddles after rain stops (crowned runways drain standing water off to <= 3 mm)
   const bigPuddles = input.puddles !== null && input.puddles >= BIG_PUDDLE_MIN
   if (input.ground >= cfg.wetGroundMin || input.filmMm >= cfg.wetFilmMm || bigPuddles) {
     const wet = side(5, 'Wet')
     return pack(input, wet, wet, 'Runway is wet or damp with water under 3 mm.')
   }
 
-  // 9. Dry
+  // 8. Dry
   const dry = side(6, 'Dry')
   return pack(input, dry, dry, 'Runway is dry.')
 }

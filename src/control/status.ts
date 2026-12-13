@@ -15,7 +15,7 @@ export interface Status {
   /** Evaporate version (for the tablet badge and bug reports). */
   version?: string
   /** "sim not supported": the sim is running but is not a program the mod knows (see simbuild.ts), so the mod changes nothing. */
-  state: 'starting' | 'waiting for the sim' | 'waiting for a flight' | 'sim not supported' | 'running' | 'paused' | 'stopped'
+  state: 'starting' | 'waiting for the sim' | 'connecting to the sim' | 'waiting for a flight' | 'sim not supported' | 'running' | 'paused' | 'stopped'
   airport: string | null
   ground: number | null
   want: number | null
@@ -53,7 +53,7 @@ export interface Status {
 }
 
 export const newStatus = (): Status => ({
-  version: '2.0.0-beta.1',
+  version: '2.1.0',
   state: 'starting',
   airport: null,
   ground: null,

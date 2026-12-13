@@ -62,165 +62,193 @@
     if (v >= 3) return big ? 'Damp, big puddles' : 'Damp'; // below this the sim's ground still looks dry
     return 'Dry';
   }
+  var TEXT_SCALES = { small: 0.85, normal: 1, large: 1.15 };
+  function px(n, sc) {
+    return Math.max(10, Math.round(n * (sc || 1)));
+  }
+  function layoutScale(ui) {
+    var pref = ui && ui.textSize && TEXT_SCALES[ui.textSize] ? TEXT_SCALES[ui.textSize] : 1;
+    var w = ui && typeof ui.width === 'number' && ui.width > 0 ? ui.width : 0;
+    var fit = w > 0 && w < 740 ? Math.max(0.76, w / 820) : 1;
+    return Math.max(0.7, Math.min(1.25, pref * fit));
+  }
   // one button, lit when it is the one in use. What a tap does is written in its attributes and caught in one place (see
   // listen), so the page can be redrawn freely: data-do asks the mod, data-act and data-key work on the app's own page
-  function tap(attrs, text, on) {
-    return '<div ' + attrs + (on ? ' data-on="1"' : '') + ' style="margin:0 8px 6px 0;padding:5px 16px;border-radius:12px;font-size:17px;font-weight:700;cursor:pointer;border:1px solid ' +
+  function tap(attrs, text, on, sc) {
+    return '<div ' + attrs + (on ? ' data-on="1"' : '') + ' style="margin:0 ' + px(8, sc) + 'px 6px 0;padding:' + px(5, sc) + 'px ' + px(16, sc) + 'px;border-radius:12px;font-size:' + px(17, sc) + 'px;font-weight:700;cursor:pointer;border:1px solid ' +
       (on ? BLUE + ';background:' + BLUE + ';color:#0B1526' : '#22375A;background:#0B1526;color:' + MUTED) + '">' + text + '</div>';
   }
-  function button(name, value, text, on) {
-    return tap('data-do="/set?' + name + '=' + value + '"', text, on);
+  function button(name, value, text, on, sc) {
+    return tap('data-do="/set?' + name + '=' + value + '"', text, on, sc);
   }
   // the SimBrief name or Pilot ID is typed on a keyboard drawn on the page: the sim's own keys (the gear, say) are never
   // pressed, and it works with the mouse, a touch screen or a VR pointer
   var MAX_NAME = 40; // the mod keeps no more
-  function key(label, attrs, width) {
-    return '<div ' + attrs + ' style="width:' + width + 'px;height:48px;margin:3px;border-radius:10px;border:1px solid #22375A;background:#0B1526;color:#EAF2FB;font-size:22px;font-weight:700;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer">' + label + '</div>';
+  function key(label, attrs, width, sc) {
+    return '<div ' + attrs + ' style="width:' + px(width, sc) + 'px;height:' + px(48, sc) + 'px;margin:3px;border-radius:10px;border:1px solid #22375A;background:#0B1526;color:#EAF2FB;font-size:' + px(22, sc) + 'px;font-weight:700;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer">' + label + '</div>';
   }
   function line(inner) {
     return '<div style="display:flex;flex-wrap:wrap;justify-content:center">' + inner + '</div>';
   }
-  function letters(text, shift) {
+  function letters(text, shift, sc) {
     return text.split('').map(function (c) {
       var ch = shift ? c.toUpperCase() : c;
-      return key(ch, 'data-key="' + ch + '"', 62);
+      return key(ch, 'data-key="' + ch + '"', 62, sc);
     }).join('');
   }
-  function keyboard(ui) {
+  function keyboard(ui, sc) {
     var typed = ui.typing;
     return '<div style="margin-top:8px">' +
-      '<div style="margin:0 0 8px 0;padding:10px 16px;border-radius:12px;background:#0B1526;border:1px solid ' + BLUE + ';font-size:26px;min-height:34px;white-space:pre">' +
-      (typed === '' ? '<span style="color:#5E7699;font-size:18px">Type your SimBrief name or Pilot ID </span>' : esc(typed)) + '<span style="color:' + BLUE + '">|</span></div>' +
-      line(letters('1234567890', false)) +
-      line(letters('qwertyuiop', ui.shift)) +
-      line(letters('asdfghjkl', ui.shift)) +
-      line(key(ui.shift ? 'Shift on' : 'Shift', 'data-act="shift"', 120) + letters('zxcvbnm', ui.shift) + key('Back', 'data-act="back"', 120)) +
-      line(key('_', 'data-key="_"', 62) + key('-', 'data-key="-"', 62) + key('.', 'data-key="."', 62) + key('Space', 'data-key=" "', 220) + key('Clear', 'data-act="clear"', 120)) +
-      '<div style="display:flex;justify-content:center;margin-top:8px">' + tap('data-act="cancel"', 'Cancel', false) + tap('data-act="save"', 'Save', typed.replace(/ /g, '') !== '') + '</div>' +
+      '<div style="margin:0 0 8px 0;padding:10px 16px;border-radius:12px;background:#0B1526;border:1px solid ' + BLUE + ';font-size:' + px(26, sc) + 'px;min-height:34px;white-space:pre">' +
+      (typed === '' ? '<span style="color:#5E7699;font-size:' + px(18, sc) + 'px">Type your SimBrief name or Pilot ID </span>' : esc(typed)) + '<span style="color:' + BLUE + '">|</span></div>' +
+      line(letters('1234567890', false, sc)) +
+      line(letters('qwertyuiop', ui.shift, sc)) +
+      line(letters('asdfghjkl', ui.shift, sc)) +
+      line(key(ui.shift ? 'Shift on' : 'Shift', 'data-act="shift"', 120, sc) + letters('zxcvbnm', ui.shift, sc) + key('Back', 'data-act="back"', 120, sc)) +
+      line(key('_', 'data-key="_"', 62, sc) + key('-', 'data-key="-"', 62, sc) + key('.', 'data-key="."', 62, sc) + key('Space', 'data-key=" "', 220, sc) + key('Clear', 'data-act="clear"', 120, sc)) +
+      '<div style="display:flex;justify-content:center;margin-top:8px">' + tap('data-act="cancel"', 'Cancel', false, sc) + tap('data-act="save"', 'Save', typed.replace(/ /g, '') !== '', sc) + '</div>' +
       '</div>';
   }
   // the SimBrief name: whether one is saved (the mod never tells the name itself), and the keyboard to enter or change it
-  function simbriefRow(saved, ui) {
+  function simbriefRow(saved, ui, sc) {
     var typing = ui.typing !== null;
     var state = saved ? '<span style="color:' + GREEN + ';font-weight:700">Saved</span>' : '<span style="color:' + AMBER + ';font-weight:700">Not set</span>';
     return '<div style="margin-top:12px;padding-top:10px;border-top:1px solid #22375A">' +
       '<div style="display:flex;align-items:center;flex-wrap:wrap">' +
-      '<div style="width:190px;flex:none;font-size:18px;color:' + MUTED + '">SimBrief name or ID</div>' +
-      '<div style="flex:1;font-size:18px">' + state + '</div>' +
-      (typing ? '' : tap('data-act="open"', saved ? 'Change' : 'Enter name', !saved) + (saved ? tap('data-do="/simbrief?name="', 'Remove', false) : '')) + '</div>' +
-      (typing ? keyboard(ui) : '<div style="font-size:15px;color:#5E7699;margin-top:2px">' +
+      '<div style="width:' + px(190, sc) + 'px;flex:none;font-size:' + px(18, sc) + 'px;color:' + MUTED + '">SimBrief name or ID</div>' +
+      '<div style="flex:1;min-width:80px;font-size:' + px(18, sc) + 'px">' + state + '</div>' +
+      (typing ? '' : tap('data-act="open"', saved ? 'Change' : 'Enter name', !saved, sc) + (saved ? tap('data-do="/simbrief?name="', 'Remove', false, sc) : '')) + '</div>' +
+      (typing ? keyboard(ui, sc) : '<div style="font-size:' + px(15, sc) + 'px;color:#5E7699;margin-top:2px">' +
         (saved ? 'Used while you are parked and your plan is under 12 hours old. Kept on this PC only.' : 'Enter it and the destination is set on the way. Kept on this PC only.') + '</div>') +
       '</div>';
   }
   // a label with its buttons, and a line under it saying what the one in use means
-  function row(label, name, list, current, hints) {
+  function row(label, name, list, current, hints, sc) {
     return '<div style="padding:10px 0 6px 0;border-top:1px solid #22375A">' +
       '<div style="display:flex;align-items:center;flex-wrap:wrap">' +
-      '<div style="width:190px;flex:none;font-size:18px;color:' + MUTED + '">' + label + '</div>' +
-      list.map(function (c) { return button(name, c[0], c[1], current === c[0]); }).join('') + '</div>' +
-      (hints[current] ? '<div style="font-size:15px;color:#5E7699;margin-top:2px">' + hints[current] + '</div>' : '') + '</div>';
+      '<div style="width:' + px(190, sc) + 'px;flex:none;font-size:' + px(18, sc) + 'px;color:' + MUTED + '">' + label + '</div>' +
+      list.map(function (c) { return button(name, c[0], c[1], current === c[0], sc); }).join('') + '</div>' +
+      (hints[current] ? '<div style="font-size:' + px(15, sc) + 'px;color:#5E7699;margin-top:2px">' + hints[current] + '</div>' : '') + '</div>';
   }
-  function sectionHeading(title, badgeText) {
+  function sectionHeading(title, badgeText, sc) {
     return '<div style="display:flex;align-items:center;padding:12px 0 4px 0;border-top:1px solid #22375A">' +
-      '<div style="font-size:15px;font-weight:700;letter-spacing:0.04em;color:#EAF2FB;text-transform:uppercase">' + title + '</div>' +
-      (badgeText ? '<div style="margin-left:8px;padding:1px 8px;border-radius:8px;font-size:12px;font-weight:700;color:#0B1526;background:' + BLUE + '">' + badgeText + '</div>' : '') +
+      '<div style="font-size:' + px(15, sc) + 'px;font-weight:700;letter-spacing:0.04em;color:#EAF2FB;text-transform:uppercase">' + title + '</div>' +
+      (badgeText ? '<div style="margin-left:8px;padding:1px 8px;border-radius:8px;font-size:' + px(12, sc) + 'px;font-weight:700;color:#0B1526;background:' + BLUE + '">' + badgeText + '</div>' : '') +
       '</div>';
   }
-  function reportRow(ui) {
+  function textSizeRow(ui, sc) {
+    var cur = (ui && ui.textSize) || 'normal';
+    var hints = {
+      small: 'Smaller text, useful for the Small tablet size or VR.',
+      normal: 'Default size (auto-fits when the tablet is set to Small).',
+      large: 'Larger text for easier reading from across the cockpit.'
+    };
+    return '<div style="padding:10px 0 6px 0;border-top:1px solid #22375A">' +
+      '<div style="display:flex;align-items:center;flex-wrap:wrap">' +
+      '<div style="width:' + px(190, sc) + 'px;flex:none;font-size:' + px(18, sc) + 'px;color:' + MUTED + '">Text size</div>' +
+      tap('data-act="text-small"', 'Small', cur === 'small', sc) +
+      tap('data-act="text-normal"', 'Normal', cur === 'normal', sc) +
+      tap('data-act="text-large"', 'Large', cur === 'large', sc) +
+      '</div><div style="font-size:' + px(15, sc) + 'px;color:#5E7699;margin-top:2px">' + hints[cur] + '</div></div>';
+  }
+  function reportRow(ui, sc) {
     var bug = ui && ui.bug ? ui.bug : null;
     return '<div style="padding:10px 0 6px 0;border-top:1px solid #22375A">' +
       '<div style="display:flex;align-items:center;flex-wrap:wrap">' +
-      '<div style="width:190px;flex:none;font-size:18px;color:' + MUTED + '">Problem?</div>' +
-      tap('data-act="bug"', bug && bug.busy ? 'Saving...' : 'Report a problem', false) +
-      (bug && bug.saved ? tap('data-act="open-bug-form"', 'Open GitHub form', true) : '') +
+      '<div style="width:' + px(190, sc) + 'px;flex:none;font-size:' + px(18, sc) + 'px;color:' + MUTED + '">Problem?</div>' +
+      tap('data-act="bug"', bug && bug.busy ? 'Saving...' : 'Report a problem', false, sc) +
+      (bug && bug.saved ? tap('data-act="open-bug-form"', 'Open GitHub form', true, sc) : '') +
       '</div>' +
-      '<div style="font-size:15px;color:' + (bug && bug.saved ? GREEN : '#5E7699') + ';margin-top:2px">' +
+      '<div style="font-size:' + px(15, sc) + 'px;color:' + (bug && bug.saved ? GREEN : '#5E7699') + ';margin-top:2px">' +
       (bug && bug.words ? esc(bug.words) : 'Saves a bug file first; a second button opens the report form.') +
       '</div></div>';
   }
   // what the pilot can choose; persistent settings survive restarts, pause and held look reset on sim restart
-  function optionsCard(o, ui) {
+  function optionsCard(o, ui, sc) {
     var held = 'Held at this look until you pick Auto. It also resets when the sim restarts.';
     // with the sim's date the ground follows the sim's own clock, so the drying clock has nothing left to decide
     var unused = 'Not used while Ground for is Sim date: the ground follows your sim\'s clock.';
     var hasSnow = typeof o.realSnow === 'string';
-    return '<div style="' + CARD + 'padding:12px 24px 6px 24px;margin-bottom:14px">' +
-      '<div style="font-size:16px;color:' + MUTED + ';margin-bottom:2px">Options</div>' +
+    var padX = px(24, sc);
+    return '<div style="' + CARD + 'padding:12px ' + padX + 'px 6px ' + padX + 'px;margin-bottom:14px">' +
+      '<div style="font-size:' + px(16, sc) + 'px;color:' + MUTED + ';margin-bottom:2px">Options</div>' +
       // Ground for sits at the top as a shared setting above Real Wet Ground and Real Snow
       (typeof o.groundFor === 'string' ? row('Ground for', 'groundFor', [['real', 'Real time'], ['sim', 'Sim date']], o.groundFor, {
         real: 'The real weather of the real time, whatever date your sim shows.',
         sim: 'The real weather recorded for the date and time your sim shows.'
-      }) : '') +
-      sectionHeading('Real Wet Ground', '') +
+      }, sc) : '') +
+      sectionHeading('Real Wet Ground', '', sc) +
       row('Dries by', 'drying', [['sim', 'Sim clock'], ['real', 'Real clock']], o.drying, o.groundFor === 'sim' ? { sim: unused, real: unused } : {
         sim: 'Dries as time passes in your sim, by the weather of its time of day.',
         real: 'Dries by the real time and weather, whatever your sim clock shows.'
-      }) +
+      }, sc) +
       row('Drying speed', 'speed', [['slower', 'Slower'], ['normal', 'Normal'], ['faster', 'Faster']], o.speed, {
         slower: 'About half speed. It also changes how wet the ground is when you arrive.',
         normal: 'The weather\'s own speed.',
         faster: 'About double speed. It also changes how wet the ground is when you arrive.'
-      }) +
+      }, sc) +
       row('Big puddles', 'puddles', [['off', 'Off'], ['damp', 'Damp'], ['wet', 'Wet']], o.puddles, {
         off: 'The ground dries as soon as the pavement does.',
         damp: 'While big puddles stand, the whole ground looks damp.',
         wet: 'While big puddles stand, the whole ground looks wet.'
-      }) +
+      }, sc) +
       row('Ground look', 'look', [['auto', 'Auto'], ['dry', 'Dry'], ['damp', 'Damp'], ['wet', 'Wet'], ['soaked', 'Soaked']], o.look, {
         auto: 'Worked out from the weather.', dry: held, damp: held, wet: held, soaked: held
-      }) +
-      (hasSnow ? sectionHeading('Real Snow', 'new') +
+      }, sc) +
+      (hasSnow ? sectionHeading('Real Snow', 'new', sc) +
         row('Real Snow', 'realSnow', [['on', 'On'], ['off', 'Off']], o.realSnow, {
           on: 'Keeps the sim\'s snow showing. Melting snow wets the ground.',
           off: 'Off: works like 1.2.4, except snowfall no longer counts as rain.'
-        }) +
+        }, sc) +
         row('Wet patches on snow', 'snowPatches', [['fewer', 'Fewer'], ['normal', 'Normal'], ['more', 'More']], o.snowPatches || 'more', {
           fewer: 'How wet snowy ground looks near freezing: leans drier.',
           normal: 'Follows the weather model (leaves frozen snow dry).',
           more: 'Default. Adds light wet patches on snowy pavement, like plowed ramps.'
-        }) : '') +
-      sectionHeading('General', '') +
+        }, sc) : '') +
+      sectionHeading('General', '', sc) +
       row('Evaporate', 'power', [['on', 'On'], ['off', 'Off']], o.power, {
         on: 'Working: it sets the ground from the weather.',
         off: 'Paused: the sim has its own ground back.'
-      }) +
-      reportRow(ui) +
+      }, sc) +
+      textSizeRow(ui, sc) +
+      reportRow(ui, sc) +
       '</div>';
   }
-  function pill(text, colour, back) {
-    return '<div style="padding:7px 18px;border-radius:22px;font-size:19px;font-weight:700;color:' + colour + ';background:' + back + '">' + text + '</div>';
+  function pill(text, colour, back, sc) {
+    return '<div style="padding:' + px(7, sc) + 'px ' + px(18, sc) + 'px;border-radius:22px;font-size:' + px(19, sc) + 'px;font-weight:700;color:' + colour + ';background:' + back + ';white-space:nowrap">' + text + '</div>';
   }
-  function chip(label, value, colour) {
-    return '<div style="margin:0 12px 8px 0;padding:8px 16px;border-radius:12px;background:#0B1526;font-size:17px;color:' + MUTED + '">' + label +
+  function chip(label, value, colour, sc) {
+    return '<div style="margin:0 ' + px(12, sc) + 'px 8px 0;padding:' + px(8, sc) + 'px ' + px(16, sc) + 'px;border-radius:12px;background:#0B1526;font-size:' + px(17, sc) + 'px;color:' + MUTED + '">' + label +
       ' <span style="color:' + (colour || '#EAF2FB') + ';font-weight:700">' + value + '</span></div>';
   }
-  function header(right) {
-    return '<div style="display:flex;align-items:center;margin-bottom:14px">' +
+  function header(right, sc) {
+    return '<div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:14px">' +
       // sizes as styles: the tablet's engine ignores width and height written on a drawing
-      '<svg style="width:40px;height:42px;flex:none" viewBox="0 0 26 27">' + DROP + '</svg>' +
-      '<div style="display:flex;align-items:center;margin-left:14px;flex:1">' +
-      '<div style="font-size:34px;font-weight:700">Evaporate</div>' +
-      '<div style="margin-left:10px;padding:3px 10px;border-radius:10px;font-size:14px;font-weight:700;color:' + BLUE + ';background:#0B1526;border:1px solid #22375A">2.0 beta</div>' +
+      '<svg style="width:' + px(40, sc) + 'px;height:' + px(42, sc) + 'px;flex:none" viewBox="0 0 26 27">' + DROP + '</svg>' +
+      '<div style="display:flex;align-items:center;margin-left:' + px(6, sc) + 'px;flex:1;min-width:180px">' +
+      '<div style="font-size:' + px(34, sc) + 'px;font-weight:700">Evaporate</div>' +
+      '<div style="margin-left:10px;padding:3px 10px;border-radius:10px;font-size:' + px(14, sc) + 'px;font-weight:700;color:' + BLUE + ';background:#0B1526;border:1px solid #22375A;white-space:nowrap">2.1</div>' +
       '</div>' + right + '</div>';
   }
-  function gauge(v, known) {
+  function gauge(v, known, sc) {
     var round = 2 * Math.PI * 62;
     var part = known ? (Math.max(0, Math.min(10, v)) / 10) * round : 0;
-    return '<svg style="width:168px;height:168px;flex:none" viewBox="0 0 156 156">' +
+    var sz = px(168, sc);
+    return '<svg style="width:' + sz + 'px;height:' + sz + 'px;flex:none" viewBox="0 0 156 156">' +
       '<circle cx="78" cy="78" r="62" fill="none" stroke="#0B1526" stroke-width="15"/>' +
       (part > 1 ? '<circle cx="78" cy="78" r="62" fill="none" stroke="' + BLUE + '" stroke-width="15" stroke-linecap="round" stroke-dasharray="' + part.toFixed(1) + ' ' + round.toFixed(1) + '" transform="rotate(-90 78 78)"/>' : '') +
       '<text x="78" y="86" text-anchor="middle" font-size="42" font-weight="700" fill="#EAF2FB">' + (known ? v.toFixed(1) : '-') + '</text>' +
       '<text x="78" y="110" text-anchor="middle" font-size="14" fill="' + MUTED + '">of 10</text></svg>';
   }
-  function snowBadgeSlot(snow) {
+  function snowBadgeSlot(snow, sc) {
     var text = snow && typeof snow.badge === 'string' ? snow.badge : '';
     var show = text !== '';
     // Fixed height slot so showing/hiding the snow badge never shifts the card layout
     return '<div data-slot="snow-badge" style="min-height:28px;margin-top:6px;display:flex;align-items:center;justify-content:center;visibility:' + (show ? 'visible' : 'hidden') + '">' +
-      '<div style="display:flex;align-items:center;padding:3px 10px;border-radius:10px;background:#0B1526;border:1px solid #22375A;font-size:13px;font-weight:700;color:#EAF2FB;text-align:center">' +
+      '<div style="display:flex;align-items:center;padding:3px 10px;border-radius:10px;background:#0B1526;border:1px solid #22375A;font-size:' + px(13, sc) + 'px;font-weight:700;color:#EAF2FB;text-align:center">' +
       SNOWFLAKE + '<span>' + (show ? esc(text) : 'Snow') + '</span></div></div>';
   }
-  function now(s) {
+  function now(s, sc) {
     var known = typeof s.ground === 'number';
     var v = known ? s.ground : 0;
     // with the ground set for the sim's date, the date it is worked out for is said (an older mod says nothing)
@@ -231,31 +259,33 @@
     // a sim the mod does not know: the mod's own words (its reason line) under a heading that says so, and which sim it saw
     var odd = s.state === 'sim not supported';
     var paused = s.state === 'paused';
+    var connecting = s.state === 'connecting to the sim';
     var snow = !odd && !paused && known && s.snow && typeof s.snow === 'object' ? s.snow : null;
     var tag = snow && snow.featureTag ? esc(snow.featureTag) : 'Real Wet Ground';
-    var headline = snow && snow.headline ? esc(snow.headline) : (known ? look(v, s.puddles) : odd ? 'Sim not recognised' : 'Waiting');
+    var headline = snow && snow.headline ? esc(snow.headline) : (known ? look(v, s.puddles) : odd ? 'Sim not recognised' : connecting ? 'Connecting' : 'Waiting');
     var sentence = snow && snow.sentence ? esc(snow.sentence) : esc(s.reason);
     var chipsHtml = '';
-    if (odd && s.sim) chipsHtml += chip('Your sim', simWords(s.sim), AMBER);
-    if (!odd && s.sim && s.sim.found === true) chipsHtml += chip('Your sim', simWords(s.sim) + ', experimental', AMBER);
+    if (odd && s.sim) chipsHtml += chip('Your sim', simWords(s.sim), AMBER, sc);
+    if (!odd && s.sim && s.sim.found === true) chipsHtml += chip('Your sim', simWords(s.sim) + ', experimental', AMBER, sc);
     if (snow && Array.isArray(snow.chips) && snow.chips.length > 0) {
-      chipsHtml += snow.chips.map(function (c) { return chip(esc(c.label), esc(c.value), c.accent ? BLUE : ''); }).join('');
+      chipsHtml += snow.chips.map(function (c) { return chip(esc(c.label), esc(c.value), c.accent ? BLUE : '', sc); }).join('');
     } else {
-      chipsHtml += chip('Should be', typeof s.want === 'number' ? s.want.toFixed(1) : '-') +
-        chip('Rain in sim', rain, known && s.rain > 0 ? BLUE : '') +
-        chip('Sim reads', !known ? '-' : s.simWet === 1 ? 'wet' : 'dry', known && s.simWet === 1 ? BLUE : '') +
-        (typeof s.puddles === 'number' ? chip('Big puddles', Math.round(s.puddles * 100) + '% left', BLUE) : '');
+      chipsHtml += chip('Should be', typeof s.want === 'number' ? s.want.toFixed(1) : '-', '', sc) +
+        chip('Rain in sim', rain, known && s.rain > 0 ? BLUE : '', sc) +
+        chip('Sim reads', !known ? '-' : s.simWet === 1 ? 'wet' : 'dry', known && s.simWet === 1 ? BLUE : '', sc) +
+        (typeof s.puddles === 'number' ? chip('Big puddles', Math.round(s.puddles * 100) + '% left', BLUE, sc) : '');
     }
+    var padX = px(24, sc);
     return '<div style="display:flex;margin-bottom:14px">' +
-      '<div style="' + CARD + 'width:210px;padding:12px;display:flex;flex-direction:column;align-items:center;justify-content:center">' +
-      gauge(v, known) + snowBadgeSlot(snow) + '</div>' +
-      '<div style="' + CARD + 'flex:1;min-width:0;margin-left:14px;padding:16px 24px 8px 24px">' +
-      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
-      '<div style="font-size:18px;color:' + MUTED + '">' + place + '</div>' +
-      '<div data-tag="feature" style="padding:2px 10px;border-radius:10px;background:#0B1526;border:1px solid #22375A;font-size:13px;font-weight:700;color:' + (tag === 'Real Wet Ground' ? MUTED : BLUE) + ';white-space:nowrap">' + tag + '</div>' +
+      '<div style="' + CARD + 'width:' + px(210, sc) + 'px;flex:none;padding:' + px(12, sc) + 'px;display:flex;flex-direction:column;align-items:center;justify-content:center">' +
+      gauge(v, known, sc) + snowBadgeSlot(snow, sc) + '</div>' +
+      '<div style="' + CARD + 'flex:1;min-width:0;margin-left:' + px(14, sc) + 'px;padding:' + px(16, sc) + 'px ' + padX + 'px 8px ' + padX + 'px">' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px">' +
+      '<div style="font-size:' + px(18, sc) + 'px;color:' + MUTED + ';overflow-wrap:break-word">' + place + '</div>' +
+      '<div data-tag="feature" style="padding:2px 10px;border-radius:10px;background:#0B1526;border:1px solid #22375A;font-size:' + px(13, sc) + 'px;font-weight:700;color:' + (tag === 'Real Wet Ground' ? MUTED : BLUE) + ';white-space:nowrap">' + tag + '</div>' +
       '</div>' +
-      '<div style="font-size:38px;font-weight:700;margin:2px 0 6px 0">' + headline + '</div>' +
-      '<div style="font-size:19px;line-height:1.35;margin-bottom:14px">' + sentence + '</div>' +
+      '<div style="font-size:' + px(38, sc) + 'px;font-weight:700;line-height:1.15;margin:2px 0 6px 0;overflow-wrap:break-word">' + headline + '</div>' +
+      '<div style="font-size:' + px(19, sc) + 'px;line-height:1.35;margin-bottom:' + px(14, sc) + 'px;overflow-wrap:break-word">' + sentence + '</div>' +
       '<div style="display:flex;flex-wrap:wrap">' + chipsHtml + '</div></div></div>';
   }
   function rwyccColour(code) {
@@ -264,55 +294,57 @@
     if (code >= 3) return { fg: AMBER, bg: '#3D2A0F' };
     return { fg: '#FF6B6B', bg: '#3D151B' };
   }
-  function rwyccSide(title, side, second) {
+  function rwyccSide(title, side, second, sc) {
     var col = rwyccColour(side.code);
-    return '<div style="flex:1;min-width:0;' + (second ? 'margin-left:12px;' : '') + 'padding:10px 14px;border-radius:12px;background:#0B1526;border:1px solid #22375A">' +
-      '<div style="display:flex;align-items:center;justify-content:space-between">' +
-      '<div style="font-size:13px;font-weight:700;letter-spacing:0.04em;color:' + MUTED + '">' + title + '</div>' +
-      '<div style="padding:2px 10px;border-radius:10px;font-size:15px;font-weight:700;color:' + col.fg + ';background:' + col.bg + ';white-space:nowrap">' + esc(side.codeText) + '</div>' +
+    return '<div style="flex:1;min-width:0;' + (second ? 'margin-left:' + px(12, sc) + 'px;' : '') + 'padding:' + px(10, sc) + 'px ' + px(14, sc) + 'px;border-radius:12px;background:#0B1526;border:1px solid #22375A">' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px">' +
+      '<div style="font-size:' + px(13, sc) + 'px;font-weight:700;letter-spacing:0.04em;color:' + MUTED + '">' + title + '</div>' +
+      '<div style="padding:2px ' + px(10, sc) + 'px;border-radius:10px;font-size:' + px(15, sc) + 'px;font-weight:700;color:' + col.fg + ';background:' + col.bg + ';white-space:nowrap">' + esc(side.codeText) + '</div>' +
       '</div>' +
-      '<div style="display:flex;align-items:baseline;justify-content:space-between;margin-top:5px">' +
-      '<div style="font-size:18px;font-weight:700;color:#EAF2FB;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-right:8px">' + esc(side.surface) + '</div>' +
-      '<div style="font-size:15px;color:' + MUTED + ';white-space:nowrap;flex-shrink:0">' + esc(side.braking) + '</div>' +
+      '<div style="display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px;margin-top:5px">' +
+      '<div style="font-size:' + px(18, sc) + 'px;font-weight:700;color:#EAF2FB;margin-right:8px;overflow-wrap:break-word">' + esc(side.surface) + '</div>' +
+      '<div style="font-size:' + px(15, sc) + 'px;color:' + MUTED + ';white-space:nowrap;flex-shrink:0">' + esc(side.braking) + '</div>' +
       '</div></div>';
   }
-  function rwyccCard(s) {
+  function rwyccCard(s, sc) {
     if (s.state === 'sim not supported' || s.state === 'paused' || typeof s.ground !== 'number') return '';
     var rw = s.rwycc;
     if (!rw || !rw.grooved || !rw.nonGrooved) return '';
     var tag = rw.airport ? ' - ' + esc(rw.airport) + (rw.isDestination ? ' (dest)' : '') : '';
-    return '<div data-card="rwycc" style="' + CARD + 'padding:12px 20px 14px 20px;margin-bottom:14px">' +
-      '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">' +
-      '<div style="font-size:16px;font-weight:700;color:#EAF2FB">Runway condition (RWYCC)' + tag + '</div>' +
-      '<div style="font-size:13px;color:#5E7699;white-space:nowrap">Advisory for EFB performance</div>' +
+    var padX = px(20, sc);
+    return '<div data-card="rwycc" style="' + CARD + 'padding:12px ' + padX + 'px 14px ' + padX + 'px;margin-bottom:14px">' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:8px">' +
+      '<div style="font-size:' + px(16, sc) + 'px;font-weight:700;color:#EAF2FB">Runway condition (RWYCC)' + tag + '</div>' +
+      '<div style="font-size:' + px(13, sc) + 'px;color:#5E7699;white-space:nowrap">Advisory for EFB performance</div>' +
       '</div>' +
       '<div style="display:flex">' +
-      rwyccSide('GROOVED', rw.grooved, false) +
-      rwyccSide('NON-GROOVED', rw.nonGrooved, true) +
+      rwyccSide('GROOVED', rw.grooved, false, sc) +
+      rwyccSide('NON-GROOVED', rw.nonGrooved, true, sc) +
       '</div></div>';
   }
-  function flight(s, ui) {
+  function flight(s, ui, sc) {
     // an older mod does not say whether a name is saved, and cannot keep one: no box then
-    var row = typeof s.simbriefSaved === 'boolean' ? simbriefRow(s.simbriefSaved, ui) : '';
+    var row = typeof s.simbriefSaved === 'boolean' ? simbriefRow(s.simbriefSaved, ui, sc) : '';
+    var padX = px(24, sc);
     if (!s.destination) {
-      return '<div style="' + CARD + 'padding:14px 24px;margin-bottom:14px">' +
-        '<div style="font-size:19px;font-weight:700">No current flight plan</div>' +
-        '<div style="font-size:16px;color:' + MUTED + ';margin-top:4px">' + (s.simbriefSaved === false ? 'Enter your SimBrief name below, then make' : 'Make') +
+      return '<div style="' + CARD + 'padding:14px ' + padX + 'px;margin-bottom:14px">' +
+        '<div style="font-size:' + px(19, sc) + 'px;font-weight:700">No current flight plan</div>' +
+        '<div style="font-size:' + px(16, sc) + 'px;color:' + MUTED + ';margin-top:4px;overflow-wrap:break-word">' + (s.simbriefSaved === false ? 'Enter your SimBrief name below, then make' : 'Make') +
         ' a SimBrief plan from this airport (under 12 hours old) and the destination is set on the way.</div>' + row + '</div>';
     }
     var total = s.totalKm > 0 ? s.totalKm : 1;
     var done = typeof s.toGoKm === 'number' ? Math.max(0, Math.min(1, 1 - s.toGoKm / total)) : 0;
     var setFrom = Math.max(0, Math.min(1, 1 - 260 / total));
-    return '<div style="' + CARD + 'padding:14px 24px;margin-bottom:14px">' +
+    return '<div style="' + CARD + 'padding:14px ' + padX + 'px;margin-bottom:14px">' +
       '<div style="display:flex;align-items:center">' +
-      '<div style="font-size:28px;font-weight:700">' + esc(s.departure) + '</div>' +
-      '<div style="flex:1;height:8px;margin:0 18px;background:#0B1526;border-radius:4px;position:relative">' +
+      '<div style="font-size:' + px(28, sc) + 'px;font-weight:700">' + esc(s.departure) + '</div>' +
+      '<div style="flex:1;height:8px;margin:0 ' + px(18, sc) + 'px;background:#0B1526;border-radius:4px;position:relative">' +
       '<div style="position:absolute;left:0;top:0;height:8px;border-radius:4px;background:' + BLUE + ';width:' + (done * 100).toFixed(1) + '%"></div>' +
       '<div style="position:absolute;top:-6px;height:20px;width:3px;background:' + AMBER + ';left:' + (setFrom * 100).toFixed(1) + '%"></div>' +
       '<div style="position:absolute;top:-5px;width:18px;height:18px;margin-left:-9px;border-radius:9px;background:#ffffff;left:' + (done * 100).toFixed(1) + '%"></div>' +
-      '</div><div style="font-size:28px;font-weight:700">' + esc(s.destination) + '</div></div>' +
-      '<div style="display:flex;font-size:17px;color:' + MUTED + ';margin-top:10px">' +
-      '<div style="flex:1">' + (typeof s.toGoKm === 'number' ? Math.round(s.toGoKm * 0.539957) + ' nm to go' : '') + (s.eta ? ', arriving about ' + esc(s.eta.slice(11, 16)) + ' UTC' : '') + '</div>' +
+      '</div><div style="font-size:' + px(28, sc) + 'px;font-weight:700">' + esc(s.destination) + '</div></div>' +
+      '<div style="display:flex;flex-wrap:wrap;gap:6px;font-size:' + px(17, sc) + 'px;color:' + MUTED + ';margin-top:10px">' +
+      '<div style="flex:1;min-width:180px">' + (typeof s.toGoKm === 'number' ? Math.round(s.toGoKm * 0.539957) + ' nm to go' : '') + (s.eta ? ', arriving about ' + esc(s.eta.slice(11, 16)) + ' UTC' : '') + '</div>' +
       '<div><span style="color:' + AMBER + '">|</span> destination ground set from here</div></div>' + row + '</div>';
   }
   // the newest few different messages: repeats and "looking up" notes say nothing new
@@ -328,48 +360,50 @@
     }
     return out;
   }
-  function activity(s) {
+  function activity(s, sc) {
     var rows = news(s.log || []);
     if (!rows.length) return '';
-    return '<div style="' + CARD + 'padding:10px 24px 6px 24px">' +
-      '<div style="font-size:16px;color:' + MUTED + ';margin-bottom:4px">Latest</div>' +
+    var padX = px(24, sc);
+    return '<div style="' + CARD + 'padding:10px ' + padX + 'px 6px ' + padX + 'px">' +
+      '<div style="font-size:' + px(16, sc) + 'px;color:' + MUTED + ';margin-bottom:4px">Latest</div>' +
       rows.map(function (r) {
         return '<div style="display:flex;padding:6px 0;border-top:1px solid #22375A">' +
-          '<div style="width:62px;flex-shrink:0;font-size:16px;line-height:1.35;color:' + BLUE + '">' + esc(r.time) + '</div>' +
-          '<div style="flex:1;min-width:0;font-size:16px;line-height:1.35;max-height:2.7em;overflow:hidden">' + esc(r.text) + '</div></div>';
+          '<div style="width:' + px(62, sc) + 'px;flex-shrink:0;font-size:' + px(16, sc) + 'px;line-height:1.35;color:' + BLUE + '">' + esc(r.time) + '</div>' +
+          '<div style="flex:1;min-width:0;font-size:' + px(16, sc) + 'px;line-height:1.35;overflow-wrap:break-word">' + esc(r.text) + '</div></div>';
       }).join('') + '</div>';
   }
   // the mod answered, but the tablet could not read what it said, or could not draw it. Said as such, so it is not taken for
   // "Not running" (issue 2); `e` is what went wrong, shown small for the bug report. Built from fixed text, so it cannot
   // fail in turn
-  function trouble(step, e) {
+  function trouble(step, e, sc) {
     var why = '';
     try {
       why = esc(String((e && e.message) || e || '').slice(0, 160));
     } catch (x) {
       why = '';
     }
-    return header(pill('Tablet problem', AMBER, '#3D2A0F')) +
-      '<div style="' + CARD + 'padding:22px 26px;font-size:20px;line-height:1.55">' +
+    return header(pill('Tablet problem', AMBER, '#3D2A0F', sc), sc) +
+      '<div style="' + CARD + 'padding:22px 26px;font-size:' + px(20, sc) + 'px;line-height:1.55;overflow-wrap:break-word">' +
       'Evaporate answered, but this tablet could not ' + (step === 'read' ? 'read' : 'show') + ' what it said. Evaporate itself keeps working.' +
       '<br/>Please tell the author: double-click <b>bug-report.bat</b> in the mod\'s folder and send the file it makes.' +
-      (why ? '<div style="font-size:15px;color:#5E7699;margin-top:10px">Details: ' + why + '</div>' : '') + '</div>';
+      (why ? '<div style="font-size:' + px(15, sc) + 'px;color:#5E7699;margin-top:10px">Details: ' + why + '</div>' : '') + '</div>';
   }
-  // `ui` is what the page itself remembers: the SimBrief name being typed (null: no keyboard) and the shift key
+  // `ui` is what the page itself remembers: the SimBrief name being typed (null: no keyboard), shift, bug state, textSize, and width
   function page(s, ui) {
-    if (s && s.trouble) return trouble(s.trouble, s.why);
+    var sc = layoutScale(ui);
+    if (s && s.trouble) return trouble(s.trouble, s.why, sc);
     if (!s) {
-      return header(pill('Not running', AMBER, '#3D2A0F')) +
-        '<div style="' + CARD + 'padding:22px 26px;font-size:20px;line-height:1.55">' +
+      return header(pill('Not running', AMBER, '#3D2A0F', sc), sc) +
+        '<div style="' + CARD + 'padding:22px 26px;font-size:' + px(20, sc) + 'px;line-height:1.55;overflow-wrap:break-word">' +
         'Evaporate is not running on this PC.<br/>It starts with the sim. If it did not, double-click <b>start-evaporate.bat</b> in the mod\'s folder.' +
         '<br/>It needs Node.js 24 or newer (nodejs.org). The last lines of <b>logs\\evaporate-run.log</b> in the mod\'s folder say why it did not start.' +
         '<br/>If that log says it is running, this tablet cannot reach it: please double-click <b>bug-report.bat</b> there and send the file it makes to the author.</div>';
     }
     var running = s.state === 'running';
     var state = esc(s.state);
-    return header(running ? pill('Running', GREEN, '#0F3D2A') : pill(state.charAt(0).toUpperCase() + state.slice(1), AMBER, '#3D2A0F')) +
-      now(s) + rwyccCard(s) + flight(s, ui) + (s.options ? optionsCard(s.options, ui) : '') + activity(s) +
-      '<div style="font-size:13px;color:#5E7699;margin-top:8px">Weather: airport reports (Iowa State archive) and Open-Meteo.com</div>';
+    return header(running ? pill('Running', GREEN, '#0F3D2A', sc) : pill(state.charAt(0).toUpperCase() + state.slice(1), AMBER, '#3D2A0F', sc), sc) +
+      now(s, sc) + rwyccCard(s, sc) + flight(s, ui, sc) + (s.options ? optionsCard(s.options, ui, sc) : '') + activity(s, sc) +
+      '<div style="font-size:' + px(13, sc) + 'px;color:#5E7699;margin-top:8px">Weather: airport reports (Iowa State archive) and Open-Meteo.com</div>';
   }
 
   var View = (function (Base) {
@@ -383,10 +417,20 @@
         this.typing = null; // the SimBrief name being typed (null: the keyboard is closed)
         this.shift = false; // the next letter typed is a capital
         this.bug = null; // two-step Report a problem state ({ busy, saved, words })
+        this.textSize = 'normal';
+        try {
+          var savedSize = window.localStorage && window.localStorage.getItem('evaporate_text_size');
+          if (savedSize && TEXT_SCALES[savedSize]) this.textSize = savedSize;
+        } catch (e) {}
+        this._onResize = null;
       }
       onAfterRender() {
         var el = this.root.getOrDefault();
         if (el && el.addEventListener) this.listen(el);
+        if (typeof window !== 'undefined' && window.addEventListener) {
+          this._onResize = () => this.redraw();
+          window.addEventListener('resize', this._onResize);
+        }
         this.draw(null);
         this.poll();
         this.timer = setInterval(() => this.poll(), 2000);
@@ -428,8 +472,16 @@
         this.shift = false;
         this.redraw();
       }
-      // page actions: SimBrief keyboard and two-step Report a problem
+      // page actions: SimBrief keyboard, text size, and two-step Report a problem
       act(name) {
+        if (name === 'text-small' || name === 'text-normal' || name === 'text-large') {
+          this.textSize = name.slice(5);
+          try {
+            if (window.localStorage) window.localStorage.setItem('evaporate_text_size', this.textSize);
+          } catch (e) {}
+          this.redraw();
+          return Promise.resolve();
+        }
         if (name === 'bug') {
           return this.saveBug();
         }
@@ -513,12 +565,19 @@
         this.last = s;
         var el = this.root.getOrDefault();
         if (!el) return;
+        var width = typeof el.clientWidth === 'number' ? el.clientWidth : 0;
+        var ui = { typing: this.typing, shift: this.shift, bug: this.bug, textSize: this.textSize, width: width };
+        if (el.style) {
+          var side = width > 0 && width < 740 ? '16px' : '30px';
+          el.style.paddingLeft = side;
+          el.style.paddingRight = side;
+        }
         var html;
         try {
-          html = page(s, { typing: this.typing, shift: this.shift, bug: this.bug });
+          html = page(s, ui);
         } catch (e) {
           // what the mod said could not be drawn: the page says so, rather than "Not running" (issue 2)
-          html = trouble('show', e);
+          html = trouble('show', e, layoutScale(ui));
         }
         // only redraw when something changed, and keep the place the pilot has scrolled to
         if (html !== this.shown) {
@@ -542,6 +601,9 @@
       }
       destroy() {
         if (this.timer) clearInterval(this.timer);
+        if (this._onResize && typeof window !== 'undefined' && window.removeEventListener) {
+          window.removeEventListener('resize', this._onResize);
+        }
         super.destroy();
       }
     };
@@ -571,7 +633,7 @@
     get compatibleAircraftModels() { return undefined; }
     getIsSearchable() { return true; }
     getIsFavoritable() { return true; }
-    getVersion() { return '2.0.0-beta.1'; }
+    getVersion() { return '2.1.0'; }
     render() { return FSComponent.buildComponent(View, { bus: this.bus }); }
   }
 

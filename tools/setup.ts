@@ -14,7 +14,7 @@ import { createInterface } from 'node:readline/promises'
 import { fileURLToPath } from 'node:url'
 import { copyAt, simCopies } from '../src/control/simfolder.ts'
 import type { SimCopy } from '../src/control/simfolder.ts'
-import { afterRemoval, fitsList, ourPrograms, withEntry } from '../src/exexml.ts'
+import { afterRemoval, fitsList, ourPrograms, withEntry, type ListEncoding } from '../src/exexml.ts'
 import { cleanSimbriefName } from '../src/simbrief.ts'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -34,28 +34,40 @@ function copies(): SimCopy[] {
 const simRunning = (): boolean =>
   !process.env.EVAPORATE_SIM_DIR && execFileSync('tasklist', ['/FI', 'IMAGENAME eq FlightSimulator2024.exe', '/NH'], { encoding: 'utf8' }).includes('FlightSimulator2024')
 
-/** exe.xml in whichever of the two encodings it says it uses, so other entries stay exactly as they are. */
-function startupList(file: string): { text: string | null; encoding: 'utf8' | 'latin1' } {
-  if (!fs.existsSync(file)) return { text: null, encoding: 'utf8' }
+/** exe.xml in its original encoding (UTF-8, UTF-8 BOM, Windows-1252, or UTF-16 LE BOM), so other entries stay as they are. */
+function startupList(file: string): { text: string | null; encoding: ListEncoding; bom: Buffer | null } {
+  if (!fs.existsSync(file)) return { text: null, encoding: 'utf8', bom: null }
   const bytes = fs.readFileSync(file)
-  const encoding = /encoding\s*=\s*["'](windows-1252|iso-8859-1)["']/i.test(bytes.subarray(0, 120).toString('latin1')) ? 'latin1' : 'utf8'
-  return { text: bytes.toString(encoding), encoding }
+  if (bytes.length === 0) return { text: '', encoding: 'utf8', bom: null }
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return { text: bytes.subarray(2).toString('utf16le'), encoding: 'utf16le', bom: Buffer.from([0xff, 0xfe]) }
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return { text: bytes.subarray(3).toString('utf8'), encoding: 'utf8', bom: Buffer.from([0xef, 0xbb, 0xbf]) }
+  }
+  const encoding: ListEncoding = /encoding\s*=\s*["'](windows-1252|iso-8859-1)["']/i.test(bytes.subarray(0, 140).toString('latin1')) ? 'latin1' : 'utf8'
+  return { text: bytes.toString(encoding), encoding, bom: null }
+}
+
+function writeList(file: string, text: string, encoding: ListEncoding, bom: Buffer | null): void {
+  const payload = Buffer.from(text, encoding)
+  fs.writeFileSync(file, bom ? Buffer.concat([bom, payload]) : payload)
 }
 
 function existingFolder(xml: string | null): string | null {
   if (!xml) return null
-  const block = /<Launch\.Addon>(?:(?!<\/Launch\.Addon>)[\s\S])*?<Name>\s*Evaporate\s*<\/Name>[\s\S]*?<\/Launch\.Addon>/.exec(xml)?.[0]
+  const block = /<Launch\.Addon>(?:(?!<\/Launch\.Addon>)[\s\S])*?<Name>\s*Evaporate\s*<\/Name>[\s\S]*?<\/Launch\.Addon>/i.exec(xml)?.[0]
   if (!block) return null
-  const cmd = /<CommandLine>([\s\S]*?)<\/CommandLine>/.exec(block)?.[1]?.trim().replace(/^"|"$/g, '')
+  const cmd = /<CommandLine>([\s\S]*?)<\/CommandLine>/i.exec(block)?.[1]?.trim().replace(/^"|"$/g, '')
   if (cmd) return /tools[\\/]launch\.cjs$/i.test(cmd) ? path.dirname(path.dirname(cmd)) : path.dirname(cmd)
-  const exe = /<Path>([\s\S]*?)<\/Path>/.exec(block)?.[1]?.trim()
+  const exe = /<Path>([\s\S]*?)<\/Path>/i.exec(block)?.[1]?.trim()
   return exe ? path.dirname(exe) : null
 }
 
-function save(file: string, text: string, encoding: 'utf8' | 'latin1'): void {
+function save(file: string, text: string, encoding: ListEncoding, bom: Buffer | null): void {
   const copy = `${file}.before-evaporate`
   if (fs.existsSync(file) && !fs.existsSync(copy)) fs.copyFileSync(file, copy)
-  fs.writeFileSync(file, text, encoding)
+  writeList(file, text, encoding, bom)
 }
 
 function build(output: string, sources: string[], ...more: string[]): void {
@@ -96,7 +108,14 @@ if (action === 'install') {
     if (!fitsList(node, list.encoding) || !fitsList(launcher, list.encoding)) stop('This folder\'s path has letters the sim\'s startup list cannot hold, so I changed nothing. Move the folder to a path with plain letters (for example C:\\Evaporate) and run this again.')
     const previous = existingFolder(list.text)
     const replaced = previous !== null && path.resolve(previous).toLowerCase() !== path.resolve(root).toLowerCase() ? previous : null
-    return { copy, file, encoding: list.encoding, added: withEntry(list.text, node, `"${launcher}"`), replaced }
+    let added: string
+    try {
+      added = withEntry(list.text, node, `"${launcher}"`)
+    } catch (e) {
+      stop(`Could not update ${file}: ${(e as Error).message}. Open that file in Notepad to check if another add-on left it incomplete or broken, then run install.bat again.`)
+    }
+    const topDisabled = /<SimBase\.Document\b[^>]*>(?:(?!<Launch\.Addon>)[\s\S])*?<Disabled>\s*True\s*<\/Disabled>/i.test(added)
+    return { copy, file, encoding: list.encoding, bom: list.bom, added, replaced, topDisabled }
   })
   say('Building the helper program...')
   build('groundctl.exe', ['groundctl.cs', 'identity.cs'], '/platform:x64')
@@ -116,7 +135,10 @@ if (action === 'install') {
       tabletIn.add(community.toLowerCase())
       execFileSync(process.execPath, [path.join(root, 'tools', 'install-efb.mjs'), community], { stdio: 'inherit' })
     }
-    save(l.file, l.added, l.encoding)
+    save(l.file, l.added, l.encoding, l.bom)
+    if (l.topDisabled) {
+      say(`Note: ${l.file} has <Disabled>True</Disabled> near the top, which stops MSFS from auto-starting add-ons. Change that top line to <Disabled>False</Disabled> if Evaporate does not start with the sim.`)
+    }
     if (l.replaced) {
       say(`Replaced the previous Evaporate startup entry (from ${l.replaced}) with this copy. Only one copy runs at a time. To switch back, close the sim and run install.bat in your old folder.`)
     }
@@ -131,10 +153,10 @@ if (action === 'install') {
     const list = startupList(listFile)
     // only a list Evaporate is in, or one it saved a copy of: the startup list of a copy it never went into stays untouched
     if (list.text !== null && (ourPrograms(list.text).length > 0 || fs.existsSync(copy))) {
-      const saved = fs.existsSync(copy) ? fs.readFileSync(copy).toString(list.encoding) : null
+      const saved = fs.existsSync(copy) ? startupList(copy).text : null
       const left = afterRemoval(list.text, saved)
       if (left.list === null) fs.rmSync(listFile)
-      else fs.writeFileSync(listFile, left.list, list.encoding)
+      else writeList(listFile, left.list, list.encoding, list.bom)
       if (saved !== null && !left.keepSaved) fs.rmSync(copy)
       if (left.keepSaved) say(`The startup list of ${c.name} has changed since you installed, so I kept the copy saved before (exe.xml.before-evaporate).`)
     }

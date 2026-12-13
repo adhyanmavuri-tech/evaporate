@@ -297,6 +297,11 @@ internal sealed class Sim
         foundGuard = g;
         found = true;
         whyNot = null;
+        if (ground != null && v.Plain <= v.Records.Count)
+        {
+            float rt, rc;
+            foreach (long rec in v.Records) if (ReadGround(rec, out rt, out rc)) ground.Add(rec);
+        }
         return true;
     }
 
@@ -452,12 +457,14 @@ internal sealed class Sim
         ground = new List<long>();
         if (!found && !KnownCode()) LookForGround();          // a sim Evaporate was not made for: look for the ground in its own code
         if (!GroundSupported()) return ground;
+        if (ground.Count > 0) return ground;                  // LookForGround just swept memory and verified the records
         long want = Base + activeTable;
         byte[] buf = new byte[4 << 20];
         long addr = 0;
         int msz = Marshal.SizeOf(typeof(Native.MBI));
         while (addr >= 0 && addr < 0x7FFFFFFF0000L)
         {
+            if (Proc.HasExited) break;
             Native.MBI m;
             if (Native.VirtualQueryEx(h, new IntPtr(addr), out m, new IntPtr(msz)) == IntPtr.Zero) break;
             long b = m.BaseAddress.ToInt64(), s = m.RegionSize.ToInt64();
@@ -640,6 +647,7 @@ internal class Counted
     public Site From;                          // the update code it was reached from (it says where the ground's numbers are)
     public int Total, Plain;                   // places in the sim's memory that begin with the table's address; of those, with two plausible numbers
     public readonly long[] Sample = new long[3];
+    public readonly List<long> Records = new List<long>();
     public int Samples;
     public float NumA, NumB;                   // the two numbers of the first plausible record
     public bool Mapped;                        // that record is in shared (mapped) memory, not in the sim's own private memory
@@ -1332,6 +1340,7 @@ internal sealed class Scanner
                 if (!Sim.Plausible(fa) || !Sim.Plausible(fb)) continue;
                 if (t.Samples == 0) { t.NumA = fa; t.NumB = fb; t.Mapped = areaType == 0x40000; }
                 if (t.Samples < t.Sample.Length) t.Sample[t.Samples++] = at + i;
+                if (t.Records.Count < 16) t.Records.Add(at + i);
                 t.Plain++;
             }
         });
@@ -1694,7 +1703,7 @@ internal sealed class Scanner
     // False, with the reason, when there are no records yet or it is not clear which table is the ground's.
     public bool Confirm(out Vt pick, out string why)
     {
-        foreach (Vt v in vts) { v.Total = 0; v.Plain = 0; v.Samples = 0; v.Mapped = false; }
+        foreach (Vt v in vts) { v.Total = 0; v.Plain = 0; v.Samples = 0; v.Records.Clear(); v.Mapped = false; }
         CountRecords(vts);
         pick = Pick(out why);
         return pick != null;
@@ -1714,9 +1723,10 @@ internal sealed class Scanner
         sweepBytes = 0; sweepAreas = 0;
         byte[] buf = new byte[Chunk + window + 4096];
         int msz = Marshal.SizeOf(typeof(Native.MBI));
-        long addr = 0, nextNote = 1L << 30;
+        long addr = 0, nextNote = 1L << 30, nextRest = 64L << 20;
         while (addr >= 0 && addr < 0x7FFFFFFF0000L)
         {
+            if (sim.Proc.HasExited) break;
             Native.MBI m;
             if (Native.VirtualQueryEx(sim.h, new IntPtr(addr), out m, new IntPtr(msz)) == IntPtr.Zero) break;
             long b = m.BaseAddress.ToInt64(), s = m.RegionSize.ToInt64();
@@ -1746,7 +1756,7 @@ internal sealed class Scanner
                         visit(buf, n, len - from, b + off + from);
                         q = r;
                     }
-                    Thread.Sleep(1);                                                     // a short rest after every piece
+                    if (sweepBytes >= nextRest) { Thread.Sleep(1); nextRest = sweepBytes + (64L << 20); }
                     if (sweepBytes >= nextNote) { Note("  ... " + (sweepBytes >> 30) + " GB looked at"); nextNote += 1L << 30; }
                 }
             }

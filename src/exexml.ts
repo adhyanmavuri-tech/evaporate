@@ -3,12 +3,14 @@
  */
 export const NAME = 'Evaporate'
 
+export type ListEncoding = 'utf8' | 'latin1' | 'utf16le'
+
 /** Whether the startup list can hold this path: an older kind of list (windows-1252) has no room for every letter. */
-export const fitsList = (program: string, encoding: 'utf8' | 'latin1'): boolean => encoding === 'utf8' || !/[^\x00-\xff]/.test(program)
+export const fitsList = (program: string, encoding: ListEncoding): boolean => encoding !== 'latin1' || !/[^\x00-\xff]/.test(program)
 
 const escape = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 /** Our own entry, with the lines around it. Other entries are never matched: the name must be inside the same block. */
-const OURS = /[ \t]*<Launch\.Addon>(?:(?!<\/Launch\.Addon>)[\s\S])*?<Name>\s*Evaporate\s*<\/Name>[\s\S]*?<\/Launch\.Addon>[ \t]*(?:\r?\n)?/g
+const OURS = /[ \t]*<Launch\.Addon>(?:(?!<\/Launch\.Addon>)[\s\S])*?<Name>\s*Evaporate\s*<\/Name>[\s\S]*?<\/Launch\.Addon>[ \t]*(?:\r?\n)?/gi
 
 const EMPTY = [
   '<?xml version="1.0" encoding="utf-8"?>',
@@ -29,11 +31,15 @@ export const withoutEntry = (xml: string): string => xml.replace(OURS, '')
  * the sim passes it on as it is, so a path with spaces in it needs its own quotes). A missing list is made.
  */
 export function withEntry(xml: string | null, program: string, commandLine?: string): string {
-  const base = withoutEntry(xml ?? EMPTY)
-  const end = base.lastIndexOf('</SimBase.Document>')
+  const source = xml !== null && xml.trim().length > 0 ? xml : EMPTY
+  const base = withoutEntry(source)
+  const closeTag = /<\/SimBase\.Document>/gi
+  let end = -1
+  let m: RegExpExecArray | null
+  while ((m = closeTag.exec(base)) !== null) end = m.index
   if (end < 0) throw new Error('exe.xml is not the kind of file I know, so I did not change it')
   const nl = base.includes('\r\n') ? '\r\n' : '\n'
-  const lines = ['  <Launch.Addon>', `    <Name>${NAME}</Name>`, '    <Disabled>False</Disabled>', `    <Path>${escape(program)}</Path>`]
+  const lines = ['  <Launch.Addon>', `    <Name>${NAME}</Name>`, '    <Disabled>False</Disabled>', '    <ManualLoad>False</ManualLoad>', `    <Path>${escape(program)}</Path>`]
   // the same way other programs write theirs: the command line, and no window of its own
   if (commandLine !== undefined) lines.push(`    <CommandLine>${escape(commandLine)}</CommandLine>`, '    <NewConsole>False</NewConsole>')
   const entry = [...lines, '  </Launch.Addon>', ''].join(nl)
@@ -49,9 +55,12 @@ export function withEntry(xml: string | null, program: string, commandLine?: str
 export function afterRemoval(current: string, saved: string | null): { list: string | null; keepSaved: boolean } {
   const cleaned = withoutEntry(current)
   const bare = (s: string): string => s.replace(/\s+/g, '')
-  if (saved !== null) return bare(cleaned) === bare(saved) ? { list: saved, keepSaved: false } : { list: cleaned, keepSaved: true }
+  if (saved !== null) {
+    const unchanged = bare(cleaned) === bare(saved) || (saved.trim().length === 0 && bare(cleaned) === bare(EMPTY))
+    return unchanged ? { list: saved, keepSaved: false } : { list: cleaned, keepSaved: true }
+  }
   return { list: bare(cleaned) === bare(EMPTY) ? null : cleaned, keepSaved: false }
 }
 
 /** The programs the list starts under our name. */
-export const ourPrograms = (xml: string): string[] => (xml.match(OURS) ?? []).map((block) => /<Path>([\s\S]*?)<\/Path>/.exec(block)?.[1]?.trim() ?? '')
+export const ourPrograms = (xml: string): string[] => (xml.match(OURS) ?? []).map((block) => /<Path>([\s\S]*?)<\/Path>/i.exec(block)?.[1]?.trim() ?? '')
