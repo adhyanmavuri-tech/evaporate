@@ -6,6 +6,7 @@
 import http from 'node:http'
 import { DEFAULT_CHOICES, type Choices } from './choices.ts'
 import type { SimStatus } from './simbuild.ts'
+import type { StartupStatus } from './startup.ts'
 import type { RwyccStatus } from '../rwycc.ts'
 import type { SnowStatus } from '../snow.ts'
 
@@ -48,12 +49,14 @@ export interface Status {
   simbriefSaved: boolean
   /** What the helper says about the sim's program, without its path (this page is open to every program on this PC); null until it has said. */
   sim: SimStatus | null
+  /** Whether the sim will start Evaporate by itself, and what to do when not (see startup.ts); null while there is nothing to say. */
+  startup?: StartupStatus | null
   updated: string
   log: string[]
 }
 
 export const newStatus = (): Status => ({
-  version: '2.1.0',
+  version: '2.1.1',
   state: 'starting',
   airport: null,
   ground: null,
@@ -75,6 +78,7 @@ export const newStatus = (): Status => ({
   options: { ...DEFAULT_CHOICES },
   simbriefSaved: false,
   sim: null,
+  startup: null,
   updated: new Date().toISOString(),
   log: []
 })
@@ -93,10 +97,13 @@ export interface Controls {
   /** Opens the GitHub beta bug form in the player's browser (step 2, only after explicit tap). */
   openReportForm?: () => { ok: boolean; url?: string; words: string }
   /**
-   * Called once, the first time something asks for the status (normally the tablet app), with the name the asker gives
-   * (its user agent, empty when none). The mod's log then shows that the tablet could reach the mod.
+   * Called the first time the tablet app asks for the status, and the first time anything else does (a web browser), with
+   * the name the asker gives (its user agent, empty when none). The mod's log then shows whether the tablet could reach the
+   * mod, also when a browser asked before it (issue 8).
    */
-  seen?: (agent: string) => void
+  seen?: (agent: string, tablet: boolean) => void
+  /** The tablet app says how many of its questions in a row got no answer (see efb/Evaporate.js); 0 once it gets answers again. */
+  missed?: (count: number) => void
 }
 
 /** Signs that have a plain spelling of their own; anything else outside plain ASCII becomes a space. */
@@ -152,7 +159,11 @@ export const plainJson = (body: unknown): string => JSON.stringify(body, (_key, 
  * GET (or POST) /simbrief?name=... keeps the pilot's SimBrief name or Pilot ID (/simbrief?name= removes it).
  */
 export function serveStatus(status: Status, port = STATUS_PORT, controls: Controls = {}): Promise<(() => void) | null> {
-  let asked = false
+  /** Who has asked for the status: the tablet app (its engine calls itself CoherentGT), and anything else. */
+  const heardFrom = { tablet: false, other: false }
+  /** The number of missed answers last passed on (0: none), and how often that was done: the log must not fill up with it. */
+  let missedTold = 0
+  let missedNotes = 0
   let lastBugMs = 0
   let lastFormMs = 0
   const server = http.createServer((req, res) => {
@@ -177,13 +188,23 @@ export function serveStatus(status: Status, port = STATUS_PORT, controls: Contro
       res.end()
     } else if (req.method === 'GET' && where.pathname.startsWith('/status')) {
       json(200, status)
-      if (!asked) {
-        asked = true
-        try {
-          controls.seen?.(plainText(String(req.headers['user-agent'] ?? '')).slice(0, 160))
-        } catch {
-          // only a note for the log: it must never stop the mod
+      try {
+        const agent = plainText(String(req.headers['user-agent'] ?? '')).slice(0, 160)
+        const tablet = /coherent/i.test(agent)
+        const who = tablet ? 'tablet' : 'other'
+        if (!heardFrom[who]) {
+          heardFrom[who] = true
+          controls.seen?.(agent, tablet)
         }
+        const missed = tablet && /^\d{1,6}$/.test(where.searchParams.get('missed') ?? '') ? Number(where.searchParams.get('missed')) : 0
+        // said at 3 in a row, then each time it has doubled, and once when the answers come through again
+        if (tablet && missedNotes < 20 && (missed ? missed >= 3 && missed >= missedTold * 2 : missedTold > 0)) {
+          missedTold = missed
+          missedNotes++
+          controls.missed?.(missed)
+        }
+      } catch {
+        // only a note for the log: it must never stop the mod
       }
     } else if ((req.method === 'GET' || req.method === 'POST') && where.pathname === '/set' && controls.choose) {
       const asked = [...where.searchParams.entries()]

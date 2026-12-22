@@ -2,7 +2,8 @@
  * What the helper says about the sim's program, and what that means for Evaporate. The ground's record is known by the
  * exact bytes of one build of the sim (see helper/src/groundctl.cs). Any other build, even one with the same version
  * number (the Microsoft Store copy is not built like the Steam copy), is searched: the helper looks in the sim's own code for
- * where the ground is kept, and uses what it finds only when exactly one place fits (`found`, experimental). When it finds
+ * where the ground is kept, and uses what it finds only when exactly one place fits (`found`). That search has worked on real
+ * copies: Steam 1.9.36.0 and 1.9.37.0, Microsoft Store 1.9.24.0 and 1.9.37.0 (players' bug files, December 2026). When it finds
  * nothing, the mod changes nothing and says so.
  */
 import fs from 'node:fs'
@@ -39,7 +40,7 @@ export interface SimInfo {
    * say, or (with `note`) a helper that has found the sim's ground code and is waiting for a flight, to see the ground's record.
    */
   supported: boolean | null
-  /** The ground was found by searching this sim's code, not by the bytes of the build Evaporate was made for: experimental. */
+  /** The ground was found by searching this sim's code, not by the bytes of the one build it knows by heart. */
   found?: boolean
   /** What is missing, in the helper's words, while `supported` is not true (never a place on this PC). */
   note?: string
@@ -52,11 +53,11 @@ export interface SimStatus {
   version: string | null
   edition: Edition
   supported: boolean | null
-  /** Said only when true: the ground was found by searching this sim's code (experimental). */
+  /** Said only when true: the ground was found by searching this sim's code. */
   found?: boolean
 }
 
-/** The one build Evaporate has been shown to work with. */
+/** The one build whose ground place Evaporate knows by its exact bytes; every other build is searched. */
 export const KNOWN_BUILD = { version: '1.9.24.0', edition: 'steam' as const }
 
 /**
@@ -114,20 +115,19 @@ export function unsupportedWords(i: SimInfo): string {
   if (version === KNOWN_BUILD.version && edition === KNOWN_BUILD.edition) {
     return `Evaporate does not recognise this copy of the sim, so it changes nothing, although its version (${KNOWN_BUILD.version}, Steam) is the one it knows. Please send a bug report: the mod's page says how.`
   }
-  const sameNumber = version === KNOWN_BUILD.version ? ': the same number from another store can still be a different program' : ''
-  return `Evaporate looked through this copy of the sim for where it keeps the wet ground and could not find it, so it changes nothing. Yours is ${buildWords(i.build)}. Evaporate knows only version ${KNOWN_BUILD.version} from Steam for sure${sameNumber}. The mod's page says how to send a scan file, so that your copy can be added.`
+  return `Evaporate looked through this copy of the sim for where it keeps the wet ground and could not find it, so it changes nothing. Yours is ${buildWords(i.build)}. A sim update can cause this. The mod's page says how to send a scan file, so that your copy can be added.`
 }
 
 /** Plain words, for the log, about a sim whose ground the helper found by searching the sim's own code. */
 export const foundWords = (i: SimInfo): string =>
-  `This copy of the sim (${buildWords(i.build)}) is not the one Evaporate was made for, but Evaporate found where it keeps the wet ground by searching the sim's own code. This is new and experimental: if the ground ever looks wrong, stop Evaporate and tell the author (the mod's page says how).`
+  `Evaporate works with this copy of the sim (${buildWords(i.build)}): it found where the wet ground is kept by searching the sim's own code. If the ground ever looks wrong, set Evaporate to Off in the tablet and tell the author (the mod's page says how).`
 
 /**
  * What the tablet says while the helper has found the sim's ground code but no ground record is in memory yet (no flight is
  * loaded), or cannot tell which of two records is the ground's. The helper's own note says which.
  */
 export const searchingWords = (i: SimInfo): string =>
-  `Waiting for a flight to load. This copy of the sim is not the one Evaporate was made for, so it is looking for the ground by searching the sim's code: ${i.note ?? 'not found yet'}.`
+  `Waiting for a flight to load. Evaporate is looking for the wet ground in this copy of the sim: ${i.note ?? 'not found yet'}.`
 
 /** Keeps what the helper said about the sim, for bug files (logs/sim-build.json). */
 export function writeSimBuild(file: string, info: SimInfo, now = new Date()): void {
@@ -144,7 +144,7 @@ export function simBuildEntries(raw: unknown): Record<string, string> {
   if (!build) return { Sim: 'not recorded (the mod has not reached the sim on this PC)' }
   const found = o.found === true
   const check = found
-    ? 'is not what Evaporate knows, but the ground was found by searching it (experimental)'
+    ? 'was searched, and the ground was found'
     : o.supported === true
       ? 'matches what Evaporate knows'
       : o.supported === false

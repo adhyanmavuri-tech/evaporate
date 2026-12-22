@@ -296,6 +296,8 @@ export interface GatherBugExtra {
   atMs?: number
   surface?: 'asphalt' | 'concrete'
   hours?: readonly HourRecord[]
+  /** Whether the sim starts the mod by itself (startupEntries in control/startup.ts), read by whoever asks for the bug file. */
+  startup?: Record<string, string>
 }
 
 /** Gathers what a bug file needs from the mod's folder. */
@@ -338,7 +340,7 @@ export function gatherBug(root: string, community: string, what: string, now = n
       : readWeatherSnapshot(root, { airport: extra.airport, atMs: extra.atMs, surface: extra.surface, options })
   return bugFile({
     what,
-    versions: { ...versions(root, community), ...simLines(root) },
+    versions: { ...versions(root, community), ...extra.startup, ...simLines(root) },
     options,
     runLog: text(path.join(root, 'logs', 'evaporate-run.log')),
     flightReport,

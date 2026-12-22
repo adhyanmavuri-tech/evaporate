@@ -4,15 +4,20 @@
 // It does that for every copy of the sim on this PC that has a Community folder: the Steam copy and the Microsoft Store or
 // Xbox copy (see src/control/simfolder.ts). Until 1.2.2 it took only the first settings folder it found, so a settings file
 // left behind by a Steam copy kept a Store copy from ever getting Evaporate. (Doing every copy was a player's contribution.)
-// Uninstall takes the entry and the tablet app out again, from every copy, leaving the sim's files as they were. The sim must
+// Install also adds the engine spray fix (Community\evaporate-spray-fix, see src/control/sprayfix.ts), made from each copy's
+// own effect file. Uninstall takes the entry, the tablet app and the spray fix out again, from every copy, leaving the sim's files as they were. The sim must
 // be closed for both (closing it also forgets everything the mod changed in its memory).
-// EVAPORATE_SIM_DIR points at another sim settings folder (used to try this without touching the real one).
+// EVAPORATE_SIM_DIR points at another sim settings folder (used to try this without touching the real one); with it, the spray
+// fix only looks at EVAPORATE_SIM_PROGRAM_DIR (a stand-in for the sim's program folder), never at the real sim.
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { fileURLToPath } from 'node:url'
+import { buildFailure, buildHelper } from '../src/control/helper.ts'
 import { copyAt, simCopies } from '../src/control/simfolder.ts'
+import { editionOf } from '../src/control/simbuild.ts'
+import { keepSprayFix, removeSprayFix, seenProgram, simFolders, simTemplates } from '../src/control/sprayfix.ts'
 import type { SimCopy } from '../src/control/simfolder.ts'
 import { afterRemoval, fitsList, ourPrograms, withEntry, type ListEncoding } from '../src/exexml.ts'
 import { cleanSimbriefName } from '../src/simbrief.ts'
@@ -29,6 +34,28 @@ function copies(): SimCopy[] {
   const trial = process.env.EVAPORATE_SIM_DIR
   const found = trial ? [copyAt(trial, 'the sim')].filter((c): c is SimCopy => c !== null) : simCopies()
   return found.length > 0 ? found : stop('I could not find Microsoft Flight Simulator 2024 on this PC. Start the sim once, close it, and run this again.')
+}
+
+/** The engine spray fix for one copy of the sim, from that copy's own effect file (see src/control/sprayfix.ts). */
+function sprayFixFor(copy: SimCopy): string {
+  try {
+    let on = true
+    try {
+      on = (JSON.parse(fs.readFileSync(path.join(root, 'settings.json'), 'utf8').replace(/^\uFEFF/, '')) as { sprayFix?: unknown }).sprayFix !== false
+    } catch {
+      // no settings file yet: the fix is on
+    }
+    const version = (JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as { version: string }).version
+    const trial = process.env.EVAPORATE_SIM_DIR
+    const program = process.env.EVAPORATE_SIM_PROGRAM_DIR
+    // the Steam copy's effect file is in a Steam library, the Microsoft Store or Xbox copy's anywhere else
+    const store = copy.name.includes('Store')
+    const folders = trial ? (program ? [program] : []) : simFolders(seenProgram(root)).filter((f) => (editionOf(path.join(f, 'x')) === 'steam') !== store)
+    const file = folders.map(simTemplates).find((f) => fs.existsSync(f)) ?? null
+    return keepSprayFix(copy.community!, file, on, version).words
+  } catch (e) {
+    return `Engine spray fix not added: ${(e as Error).message}`
+  }
 }
 
 const simRunning = (): boolean =>
@@ -68,13 +95,6 @@ function save(file: string, text: string, encoding: ListEncoding, bom: Buffer | 
   const copy = `${file}.before-evaporate`
   if (fs.existsSync(file) && !fs.existsSync(copy)) fs.copyFileSync(file, copy)
   writeList(file, text, encoding, bom)
-}
-
-function build(output: string, sources: string[], ...more: string[]): void {
-  const compiler = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
-  if (!fs.existsSync(compiler)) stop(`The Windows compiler is not at ${compiler}.`)
-  fs.mkdirSync(path.join(root, 'helper', 'bin'), { recursive: true })
-  execFileSync(compiler, ['/nologo', '/optimize', ...more, `/out:${path.join('helper', 'bin', output)}`, ...sources.map((s) => path.join('helper', 'src', s))], { cwd: root, stdio: 'inherit' })
 }
 
 async function askSimbrief(): Promise<void> {
@@ -118,7 +138,11 @@ if (action === 'install') {
     return { copy, file, encoding: list.encoding, bom: list.bom, added, replaced, topDisabled }
   })
   say('Building the helper program...')
-  build('groundctl.exe', ['groundctl.cs', 'identity.cs'], '/platform:x64')
+  try {
+    buildHelper(root, true)
+  } catch (e) {
+    stop(`Could not build the helper program (${buildFailure(e)}), so I changed nothing in the sim. If an antivirus program stopped it, let it allow this folder and run install.bat again.`)
+  }
   // the starter of version 1.1.0 is not used any more
   try {
     fs.rmSync(path.join(root, 'helper', 'bin', 'evaporate-start.exe'), { force: true })
@@ -134,6 +158,7 @@ if (action === 'install') {
     if (!tabletIn.has(community.toLowerCase())) {
       tabletIn.add(community.toLowerCase())
       execFileSync(process.execPath, [path.join(root, 'tools', 'install-efb.mjs'), community], { stdio: 'inherit' })
+      say(sprayFixFor(l.copy))
     }
     save(l.file, l.added, l.encoding, l.bom)
     if (l.topDisabled) {
@@ -169,6 +194,7 @@ if (action === 'install') {
       // not there
     }
     if (ours) fs.rmSync(tablet, { recursive: true, force: true })
+    removeSprayFix(c.community)
   }
-  say('Removed from the sim: the startup entry and the tablet app. You can now delete this folder.')
+  say('Removed from the sim: the startup entry, the tablet app and the engine spray fix. You can now delete this folder.')
 }

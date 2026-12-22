@@ -61,6 +61,29 @@ internal static class Native
 
     [StructLayout(LayoutKind.Sequential)]
     public struct WSEX { public IntPtr VirtualAddress; public ulong Attributes; }
+
+    // Which of the pages from addr on are in the process's RAM now. Pages that are not are left alone: reading them would pull them
+    // in, which is the one thing a look at a running sim should not do. Wine and Proton (Linux) cannot answer this question
+    // (QueryWorkingSetEx fails there, GitHub issue 10), and then nothing was read at all, so the ground was never found. So: while
+    // the question has never worked in this run, every page counts as in RAM. Once it has worked (on Windows it does), a failed
+    // question gives null and those pages are left alone, as before.
+    static bool ramQuestionWorked;
+    public static bool[] InRam(IntPtr h, long addr, int pages)
+    {
+        if (pages <= 0) return new bool[0];
+        WSEX[] info = new WSEX[pages];
+        for (int i = 0; i < pages; i++) info[i].VirtualAddress = new IntPtr(addr + (long)i * 4096);
+        bool[] r = new bool[pages];
+        if (QueryWorkingSetEx(h, info, pages * 16))
+        {
+            ramQuestionWorked = true;
+            for (int i = 0; i < pages; i++) r[i] = (info[i].Attributes & 1UL) != 0;
+            return r;
+        }
+        if (ramQuestionWorked) return null;
+        for (int i = 0; i < pages; i++) r[i] = true;
+        return r;
+    }
 }
 
 internal sealed class Setting
@@ -475,15 +498,14 @@ internal sealed class Sim
                 {
                     int len = (int)Math.Min((long)buf.Length, s - off);
                     int pages = (len + 4095) / 4096;
-                    Native.WSEX[] info = new Native.WSEX[pages];
-                    for (int i = 0; i < pages; i++) info[i].VirtualAddress = new IntPtr(b + off + (long)i * 4096);
-                    if (!Native.QueryWorkingSetEx(h, info, pages * 16)) continue;
+                    bool[] res = Native.InRam(h, b + off, pages);
+                    if (res == null) continue;
                     int p = 0;
                     while (p < pages)
                     {
-                        if ((info[p].Attributes & 1UL) == 0) { p++; continue; }
+                        if (!res[p]) { p++; continue; }
                         int q = p;
-                        while (q < pages && (info[q].Attributes & 1UL) != 0) q++;
+                        while (q < pages && res[q]) q++;
                         int from = p * 4096, n = Math.Min(len, q * 4096) - from;
                         IntPtr got;
                         Native.ReadProcessMemory(h, new IntPtr(b + off + from), buf, new IntPtr(n), out got);
@@ -954,17 +976,10 @@ internal sealed class Scanner
         return null;
     }
 
-    // Which of the pages from addr on are in the sim's RAM now (null when that cannot be asked). Pages that are not are left alone:
-    // reading them would pull them in, which is the one thing a look at a running sim should not do.
+    // Which of the pages from addr on are in the sim's RAM now (null when that cannot be asked): see Native.InRam.
     bool[] Resident(long addr, int pages)
     {
-        if (pages <= 0) return new bool[0];
-        Native.WSEX[] info = new Native.WSEX[pages];
-        for (int i = 0; i < pages; i++) info[i].VirtualAddress = new IntPtr(addr + (long)i * 4096);
-        if (!Native.QueryWorkingSetEx(sim.h, info, pages * 16)) return null;
-        bool[] r = new bool[pages];
-        for (int i = 0; i < pages; i++) r[i] = (info[i].Attributes & 1UL) != 0;
-        return r;
+        return Native.InRam(sim.h, addr, pages);
     }
 
     // "movss xmm, [register + number]" (op 0x10, a load) or "movss [register + number], xmm" (op 0x11, a store) starting at b[i]:

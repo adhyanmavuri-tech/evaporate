@@ -19,9 +19,9 @@ export type GroundFor = 'real' | 'sim'
 
 export interface Choices {
   /**
-   * What the ground is set for. 'real' (the default): the real weather of the real time now, whatever date the sim shows.
-   * 'sim': the real weather recorded for the date and time the sim shows, so a sim set to an earlier day gets the ground
-   * of that day (see groundMoment in controller.ts).
+   * What the ground is set for. 'sim' (the default since 2.1.1): the real weather recorded for the date and time the sim
+   * shows, so a sim set to an earlier day gets the ground of that day (see groundMoment in controller.ts).
+   * 'real' (the default until 2.1.0): the real weather of the real time now, whatever date the sim shows.
    */
   groundFor: GroundFor
   /** The clock the ground dries by after it is set from real life: the time passing in the sim, or the real time. Not used while the ground is set for the sim's date. */
@@ -51,7 +51,7 @@ export const CHOICE_VALUES: { [K in keyof Choices]: readonly Choices[K][] } = {
 }
 
 export const DEFAULT_CHOICES: Choices = {
-  groundFor: 'real',
+  groundFor: 'sim',
   drying: 'sim',
   puddles: 'damp',
   speed: 'normal',
@@ -90,7 +90,7 @@ export function parseChoice(name: string, value: string): { name: keyof Choices;
   return allowed.includes(value) ? { name: name as keyof Choices, value } : null
 }
 
-/** The choices kept in settings.json. Anything missing, or not a value the choice knows, stays at its default (the real time, sim time drying, damp, normal, Real Snow on, More wet patches). */
+/** The choices kept in settings.json. Anything missing, or not a value the choice knows, stays at its default (the sim's date, sim time drying, damp, normal, Real Snow on, More wet patches). */
 export function choicesFromSettings(settings: Record<string, unknown>): Choices {
   const choices: Choices = { ...DEFAULT_CHOICES }
   for (const [name, key] of Object.entries(KEPT) as [keyof Choices, string][]) {

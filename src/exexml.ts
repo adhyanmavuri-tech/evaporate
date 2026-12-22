@@ -64,3 +64,31 @@ export function afterRemoval(current: string, saved: string | null): { list: str
 
 /** The programs the list starts under our name. */
 export const ourPrograms = (xml: string): string[] => (xml.match(OURS) ?? []).map((block) => /<Path>([\s\S]*?)<\/Path>/i.exec(block)?.[1]?.trim() ?? '')
+
+/** The text of a startup list, whichever way the file was written (for reading only). */
+export function decodeList(bytes: Buffer): string {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.subarray(2).toString('utf16le')
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return bytes.subarray(3).toString('utf8')
+  const old = /encoding\s*=\s*["'](windows-1252|iso-8859-1)["']/i.test(bytes.subarray(0, 140).toString('latin1'))
+  return bytes.toString(old ? 'latin1' : 'utf8')
+}
+
+const unescape = (s: string): string => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&')
+
+export interface OurEntry {
+  /** The program the sim runs (node.exe, or evaporate-start.exe before version 1.1.1). */
+  program: string
+  /** The Evaporate folder it starts; null when the entry does not say. */
+  folder: string | null
+  disabled: boolean
+}
+
+/** Our entries in the list, read out: what the sim runs, from which Evaporate folder, and whether it is switched off. */
+export const ourEntries = (xml: string): OurEntry[] =>
+  (xml.match(OURS) ?? []).map((block) => {
+    const tag = (name: string): string => unescape(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`, 'i').exec(block)?.[1]?.trim() ?? '')
+    const program = tag('Path')
+    const script = /^"?(.*?)[\\/]tools[\\/]launch\.cjs"?/i.exec(tag('CommandLine'))?.[1]
+    const starter = /^(.*?)[\\/]helper[\\/]bin[\\/]evaporate-start\.exe$/i.exec(program)?.[1]
+    return { program, folder: script ?? starter ?? null, disabled: /^true$/i.test(tag('Disabled')) }
+  })

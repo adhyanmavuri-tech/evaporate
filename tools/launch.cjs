@@ -58,7 +58,7 @@ function start(byHand) {
   var ours = same(process.execPath, path.join(project, 'node', 'node.exe'))
   try {
     // detached and with no window: it goes on after this script has ended, and the sim does not wait for it
-    var child = childProcess.spawn(process.execPath, [script, '--service'], { cwd: project, detached: true, stdio: 'ignore', windowsHide: true })
+    var child = childProcess.spawn(process.execPath, [script, '--service'].concat(byHand ? ['--by-hand'] : []), { cwd: project, detached: true, stdio: 'ignore', windowsHide: true })
     if (!child.pid) {
       note('could not start: Node.js did not run (looked for it at ' + process.execPath + ')')
       return 1

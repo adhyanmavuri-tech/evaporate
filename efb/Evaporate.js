@@ -6,7 +6,8 @@
    also has a box for the SimBrief name or Pilot ID (typed on a keyboard drawn on the page, handed to the mod at
    /simbrief?name=..., which keeps it). The app itself changes nothing in the sim. When the sim is a program the mod
    does not know, the mod says so (state "sim not supported", with the sim's version and store) and this page shows it.
-   When nothing answers, the page says "Not running"; when the mod answers but the tablet cannot read or draw what it
+   When nothing is there to answer, the page says "Not running"; when a question stays without an answer it says "No answer
+   yet" (issue 8: the mod ran, but the tablet's questions seemed to get stuck); when the mod answers but the tablet cannot read or draw what it
    said, the page says that instead ("Tablet problem"), so the two are never mixed up again (issue 2: the mod ran, but an
    accented airport name, Nice-Cote d'Azur, left the tablet saying "Not running").
    Plain characters only: the tablet's font has no special symbols. */
@@ -20,6 +21,29 @@
   var FSComponent = sdk.FSComponent;
   var BASE = 'http://127.0.0.1:8791';
   var URL = BASE + '/status';
+  // how long a question may wait, in turns of the page's clock (2 s each): after QUIET turns the page says that no answer has
+  // come, and after LONGEST turns a question that can be taken back is taken back
+  var QUIET = 4;
+  var LONGEST = 10;
+  // this many questions asked with fetch may be stuck at once: fetch cannot take a question back here, and a browser only
+  // sends a few at a time to one place, so stuck ones could keep all later ones from being sent
+  var MOST_STUCK = 3;
+  // the older way to ask. Unlike fetch, its questions can be taken back (cancel). It answers as fetch does
+  function askOldWay(url, opts) {
+    var x = new XMLHttpRequest();
+    var sent = new Promise((done, fail) => {
+      var lost = (why) => () => fail(new Error(why));
+      x.open((opts && opts.method) || 'GET', url, true);
+      x.timeout = 30000;
+      x.onload = () => done({ ok: x.status >= 200 && x.status < 300, json: () => Promise.resolve(x.responseText).then((text) => JSON.parse(text)) });
+      x.onerror = lost('the question did not get through');
+      x.ontimeout = lost('no answer in time');
+      x.onabort = lost('taken back');
+      x.send();
+    });
+    sent.cancel = () => x.abort();
+    return sent;
+  }
   var DROP =
     '<path d="M13 1.5C14.8 4.2 17 7 18.4 9.3C17 8.7 9 8.7 7.6 9.3C9 7 11.2 4.2 13 1.5Z" fill="#43C0F0"/>' +
     '<path d="M6 13C5.1 14.8 4.7 16.4 4.7 17.9C4.7 22.4 8.4 25.8 13 25.8C17.6 25.8 21.3 22.4 21.3 17.9C21.3 16.4 20.9 14.8 20 13Z" fill="#ffffff"/>';
@@ -227,7 +251,7 @@
       '<svg style="width:' + px(40, sc) + 'px;height:' + px(42, sc) + 'px;flex:none" viewBox="0 0 26 27">' + DROP + '</svg>' +
       '<div style="display:flex;align-items:center;margin-left:' + px(6, sc) + 'px;flex:1;min-width:180px">' +
       '<div style="font-size:' + px(34, sc) + 'px;font-weight:700">Evaporate</div>' +
-      '<div style="margin-left:10px;padding:3px 10px;border-radius:10px;font-size:' + px(14, sc) + 'px;font-weight:700;color:' + BLUE + ';background:#0B1526;border:1px solid #22375A;white-space:nowrap">2.1</div>' +
+      '<div style="margin-left:10px;padding:3px 10px;border-radius:10px;font-size:' + px(14, sc) + 'px;font-weight:700;color:' + BLUE + ';background:#0B1526;border:1px solid #22375A;white-space:nowrap">2.1.1</div>' +
       '</div>' + right + '</div>';
   }
   function gauge(v, known, sc) {
@@ -266,7 +290,7 @@
     var sentence = snow && snow.sentence ? esc(snow.sentence) : esc(s.reason);
     var chipsHtml = '';
     if (odd && s.sim) chipsHtml += chip('Your sim', simWords(s.sim), AMBER, sc);
-    if (!odd && s.sim && s.sim.found === true) chipsHtml += chip('Your sim', simWords(s.sim) + ', experimental', AMBER, sc);
+    if (!odd && s.sim && s.sim.found === true) chipsHtml += chip('Your sim', simWords(s.sim), '', sc);
     if (snow && Array.isArray(snow.chips) && snow.chips.length > 0) {
       chipsHtml += snow.chips.map(function (c) { return chip(esc(c.label), esc(c.value), c.accent ? BLUE : '', sc); }).join('');
     } else {
@@ -287,6 +311,15 @@
       '<div style="font-size:' + px(38, sc) + 'px;font-weight:700;line-height:1.15;margin:2px 0 6px 0;overflow-wrap:break-word">' + headline + '</div>' +
       '<div style="font-size:' + px(19, sc) + 'px;line-height:1.35;margin-bottom:' + px(14, sc) + 'px;overflow-wrap:break-word">' + sentence + '</div>' +
       '<div style="display:flex;flex-wrap:wrap">' + chipsHtml + '</div></div></div>';
+  }
+  // the sim will not start Evaporate by itself next time: why, and what to do, in the mod's own words (an older mod says nothing)
+  function startupCard(s, sc) {
+    var st = s.startup;
+    if (!st || st.ok !== false || typeof st.words !== 'string') return '';
+    var padX = px(24, sc);
+    return '<div data-card="startup" style="' + CARD + 'padding:12px ' + padX + 'px;margin-bottom:14px">' +
+      '<div style="font-size:' + px(18, sc) + 'px;font-weight:700;color:' + AMBER + '">Does not start with the sim</div>' +
+      '<div style="font-size:' + px(16, sc) + 'px;line-height:1.35;margin-top:4px;overflow-wrap:break-word">' + esc(st.words) + '</div></div>';
   }
   function rwyccColour(code) {
     if (code >= 6) return { fg: GREEN, bg: '#0F3D2A' };
@@ -388,21 +421,37 @@
       '<br/>Please tell the author: double-click <b>bug-report.bat</b> in the mod\'s folder and send the file it makes.' +
       (why ? '<div style="font-size:' + px(15, sc) + 'px;color:#5E7699;margin-top:10px">Details: ' + why + '</div>' : '') + '</div>';
   }
+  // a question is on its way, and no answer has come: not the same as "Not running", because the mod may well be running (issue 8)
+  function noAnswer(s, sc) {
+    var first = s.trouble === 'first';
+    return header(pill(first ? 'Connecting' : 'No answer yet', AMBER, '#3D2A0F', sc), sc) +
+      '<div style="' + CARD + 'padding:22px 26px;font-size:' + px(20, sc) + 'px;line-height:1.55;overflow-wrap:break-word">' +
+      (first
+        ? 'Asking Evaporate what it is doing.'
+        : 'This tablet has asked Evaporate what it is doing, but no answer has come yet. It keeps asking, so you can leave this page open.' +
+          '<br/>Evaporate may well be running: it sets the ground without the tablet too.' +
+          '<br/>If this page stays like this, double-click <b>bug-report.bat</b> in the mod\'s folder while the sim is still running, and send the file it makes to the author.' +
+          '<div style="font-size:' + px(15, sc) + 'px;color:#5E7699;margin-top:10px">Details: questions without an answer: ' + (Number(s.missed) || 1) + '</div>') + '</div>';
+  }
   // `ui` is what the page itself remembers: the SimBrief name being typed (null: no keyboard), shift, bug state, textSize, and width
   function page(s, ui) {
     var sc = layoutScale(ui);
-    if (s && s.trouble) return trouble(s.trouble, s.why, sc);
-    if (!s) {
+    if (s && (s.trouble === 'first' || s.trouble === 'quiet')) return noAnswer(s, sc);
+    if (s && s.trouble && s.trouble !== 'none') return trouble(s.trouble, s.why, sc);
+    if (!s || s.trouble === 'none') {
+      var why = s && s.why ? esc(String(s.why.message || s.why).slice(0, 160)) : '';
       return header(pill('Not running', AMBER, '#3D2A0F', sc), sc) +
         '<div style="' + CARD + 'padding:22px 26px;font-size:' + px(20, sc) + 'px;line-height:1.55;overflow-wrap:break-word">' +
         'Evaporate is not running on this PC.<br/>It starts with the sim. If it did not, double-click <b>start-evaporate.bat</b> in the mod\'s folder.' +
+        '<br/>If it never starts by itself, close the sim and run <b>install.bat</b> again from the folder you use now.' +
         '<br/>It needs Node.js 24 or newer (nodejs.org). The last lines of <b>logs\\evaporate-run.log</b> in the mod\'s folder say why it did not start.' +
-        '<br/>If that log says it is running, this tablet cannot reach it: please double-click <b>bug-report.bat</b> there and send the file it makes to the author.</div>';
+        '<br/>If that log says it is running, this tablet cannot reach it: please double-click <b>bug-report.bat</b> there and send the file it makes to the author.' +
+        (why ? '<div style="font-size:' + px(15, sc) + 'px;color:#5E7699;margin-top:10px">Details: ' + why + '</div>' : '') + '</div>';
     }
     var running = s.state === 'running';
     var state = esc(s.state);
     return header(running ? pill('Running', GREEN, '#0F3D2A', sc) : pill(state.charAt(0).toUpperCase() + state.slice(1), AMBER, '#3D2A0F', sc), sc) +
-      now(s, sc) + rwyccCard(s, sc) + flight(s, ui, sc) + (s.options ? optionsCard(s.options, ui, sc) : '') + activity(s, sc) +
+      now(s, sc) + startupCard(s, sc) + rwyccCard(s, sc) + flight(s, ui, sc) + (s.options ? optionsCard(s.options, ui, sc) : '') + activity(s, sc) +
       '<div style="font-size:' + px(13, sc) + 'px;color:#5E7699;margin-top:8px">Weather: airport reports (Iowa State archive) and Open-Meteo.com</div>';
   }
 
@@ -423,6 +472,12 @@
           if (savedSize && TEXT_SCALES[savedSize]) this.textSize = savedSize;
         } catch (e) {}
         this._onResize = null;
+        this.waiting = null; // the question that has no answer yet
+        this.asked = 0; // how many questions were asked
+        this.heard = 0; // the number of the latest question that was answered
+        this.missed = 0; // how many questions in a row got no answer (told to the mod, for its log)
+        this.oldWay = false; // ask the older way (see askOldWay)
+        this.lost = 0; // questions asked with fetch that were given up but are still stuck
       }
       onAfterRender() {
         var el = this.root.getOrDefault();
@@ -431,7 +486,7 @@
           this._onResize = () => this.redraw();
           window.addEventListener('resize', this._onResize);
         }
-        this.draw(null);
+        this.draw({ trouble: 'first' });
         this.poll();
         this.timer = setInterval(() => this.poll(), 2000);
       }
@@ -463,7 +518,7 @@
       // a switch: asks the mod for something (a place on its own address), then shows at once what it says now
       pick(go) {
         if (typeof go !== 'string' || go.charAt(0) !== '/') return Promise.resolve();
-        return fetch(BASE + go, { cache: 'no-store' }).catch(() => null).then(() => this.poll());
+        return this.call(BASE + go, { cache: 'no-store' }).catch(() => null).then(() => this.poll(true));
       }
       // one key of the SimBrief keyboard
       type(ch) {
@@ -512,7 +567,7 @@
       saveBug() {
         this.bug = { busy: true, saved: false, words: 'Saving bug file...' };
         this.redraw();
-        return fetch(BASE + '/bug-report', { method: 'POST', cache: 'no-store' })
+        return this.call(BASE + '/bug-report', { method: 'POST', cache: 'no-store' })
           .then((r) => Promise.resolve(r).then((a) => a.json()))
           .then((res) => {
             this.bug = { busy: false, saved: !!(res && res.ok), words: (res && res.words) || 'Bug file saved.' };
@@ -524,7 +579,7 @@
           });
       }
       openBugForm() {
-        return fetch(BASE + '/open-report-form', { method: 'POST', cache: 'no-store' })
+        return this.call(BASE + '/open-report-form', { method: 'POST', cache: 'no-store' })
           .then((r) => Promise.resolve(r).then((a) => a.json()))
           .then((res) => {
             this.bug = { busy: false, saved: true, words: (res && res.words) || 'Opened the GitHub report form in your browser.' };
@@ -539,27 +594,92 @@
       save() {
         var text = this.typing;
         if (text === null || text.trim() === '') return Promise.resolve();
-        return fetch(BASE + '/simbrief?name=' + encodeURIComponent(text), { cache: 'no-store' })
+        return this.call(BASE + '/simbrief?name=' + encodeURIComponent(text), { cache: 'no-store' })
           .then((r) => {
             if (r && r.ok === false) throw new Error('the mod did not take it');
             this.typing = null;
             this.shift = false;
-            return this.poll();
+            return this.poll(true);
           })
           .catch(() => this.redraw()); // not taken: what was typed stays on the keyboard
       }
       redraw() {
         this.draw(this.last);
       }
-      // asks the mod what it is doing. No answer at all: "Not running". An answer the tablet cannot read: a page that says
-      // so (both used to show "Not running", issue 2)
-      poll() {
-        return fetch(URL, { cache: 'no-store' })
-          .then(
-            (r) => Promise.resolve(r).then((a) => a.json()).then((s) => this.draw(s), (e) => this.draw({ trouble: 'read', why: e })),
-            () => this.draw(null)
-          )
+      // one question to the mod, the way that is in use now
+      call(url, opts) {
+        return this.oldWay ? askOldWay(url, opts) : fetch(url, opts);
+      }
+      // the next question goes the other way; but not with fetch while too many of its questions are stuck
+      otherWay() {
+        this.oldWay = typeof XMLHttpRequest === 'function' && (!this.oldWay || this.lost >= MOST_STUCK);
+      }
+      // stops waiting for a question: it is taken back, or (asked with fetch) left alone, and then a late answer still counts
+      giveUp(q) {
+        if (q.cancel) {
+          q.over = true;
+          q.cancel();
+        } else {
+          q.stuck = true;
+          this.lost++;
+        }
+      }
+      // asks the mod what it is doing, one question at a time, so stuck ones do not pile up (issue 8). `now` asks again at
+      // once, after a tap. Nothing there to answer: "Not running". No answer for a while: "No answer yet". An answer the
+      // tablet cannot read: a page that says so (issue 2)
+      poll(now) {
+        var q = this.waiting;
+        if (q && !now) {
+          q.turns++;
+          if (q.turns === QUIET) {
+            this.missed++;
+            this.draw({ trouble: 'quiet', missed: this.missed });
+          }
+          if (q.turns < (q.cancel ? LONGEST : QUIET)) return q.done;
+          this.giveUp(q);
+          this.otherWay();
+        } else if (q) {
+          this.giveUp(q);
+        }
+        return this.ask();
+      }
+      ask() {
+        var n = ++this.asked;
+        var q = { turns: 0, over: false, stuck: false, cancel: null, done: null };
+        var ended = () => {
+          if (q.stuck) {
+            q.stuck = false;
+            this.lost--;
+          }
+          if (this.waiting !== q) return false;
+          this.waiting = null;
+          return true;
+        };
+        var heard = (s) => {
+          ended();
+          if (q.over || n < this.heard) return; // a newer question was answered already
+          this.heard = n;
+          this.missed = 0;
+          this.draw(s);
+        };
+        var failed = (e) => {
+          if (!ended() || q.over) return; // a newer question is on its way
+          this.missed++;
+          this.otherWay();
+          this.draw({ trouble: 'none', why: e });
+        };
+        this.waiting = q;
+        var sent;
+        try {
+          sent = this.call(URL + (this.missed ? '?missed=' + this.missed : ''), { cache: 'no-store' });
+        } catch (e) {
+          sent = Promise.reject(e);
+        }
+        q.cancel = sent.cancel || null;
+        q.done = sent
+          .then((r) => Promise.resolve(r).then((a) => a.json()).then(heard, (e) => heard({ trouble: 'read', why: e })), failed)
           .catch(() => {}); // only the page itself failed (see draw): nothing more to show
+        return q.done;
       }
       draw(s) {
         this.last = s;
@@ -589,7 +709,7 @@
       }
       onOpen() {}
       onClose() {}
-      onResume() { this.poll(); }
+      onResume() { this.poll(true); }
       onPause() {}
       onUpdate() {}
       registerViews() {}
@@ -601,6 +721,7 @@
       }
       destroy() {
         if (this.timer) clearInterval(this.timer);
+        if (this.waiting) this.giveUp(this.waiting);
         if (this._onResize && typeof window !== 'undefined' && window.removeEventListener) {
           window.removeEventListener('resize', this._onResize);
         }
@@ -633,7 +754,7 @@
     get compatibleAircraftModels() { return undefined; }
     getIsSearchable() { return true; }
     getIsFavoritable() { return true; }
-    getVersion() { return '2.1.0'; }
+    getVersion() { return '2.1.1'; }
     render() { return FSComponent.buildComponent(View, { bus: this.bus }); }
   }
 

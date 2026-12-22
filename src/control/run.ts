@@ -5,12 +5,12 @@
  *
  *   node src/control/run.ts [--simbrief NAME] [--service] [--ground real|sim] [--clock sim|real] [--seconds N] [--show VALUE (testing: this airport's ground)]
  *
- * --service is how the sim starts it: it waits for the sim and the flight instead of giving up.
- * The ground is set from the real weather of the real time (whatever time the sim shows). After that it dries by the
- * time passing in the sim ("dryingClock": "sim", the default) or by the real time ("dryingClock": "real").
- * With "groundFor": "sim" (the tablet's "Ground for: Sim date") it is set instead for the date and time the sim shows, from
- * the real weather recorded then, and follows the sim's clock from there ("dryingClock" is then not used).
- * settings.json (kept on this PC): { "simbrief": "NAME or Pilot ID", "groundFor": "real", "dryingClock": "sim",
+ * --service is how the sim starts it: it waits for the sim and the flight instead of giving up. start-evaporate.bat adds --by-hand.
+ * The ground is set for the date and time the sim shows ("groundFor": "sim", the default, the tablet's "Ground for: Sim
+ * date"), from the real weather recorded then, and follows the sim's clock from there ("dryingClock" is then not used).
+ * With "groundFor": "real" it is set from the real weather of the real time (whatever time the sim shows). After that it dries
+ * by the time passing in the sim ("dryingClock": "sim", the default) or by the real time ("dryingClock": "real").
+ * settings.json (kept on this PC): { "simbrief": "NAME or Pilot ID", "groundFor": "sim", "dryingClock": "sim",
  * "dryingSpeed": "normal", "puddleLook": "damp", "uploadUrl": "", "reportsRepo": "" }. The tablet app changes simbrief,
  * groundFor, dryingClock, dryingSpeed and puddleLook while this runs (see keeper.ts) and the file keeps them for the next start.
  * reportsRepo: a folder linked to your own GitHub repository; each flight's log, and a bug file if the mod fails, go
@@ -35,11 +35,14 @@ import { ASPHALT, BIG_PUDDLE_MIN, CONCRETE, MOD_MODEL, type Surface } from '../w
 import { choicesFromSettings, speedParams, type Choices, type DryingSpeed, type GroundFor, type HeldLook, type PuddleLook, type SnowPatches } from './choices.ts'
 import { carriedTarget, clockWords, decide, decideHeld, decidePaused, firstSet, followable, followClock, groundMoment, groundValue, isRain, lookupStale, NO_RAIN, rainPlace, rememberRain, SIM_DATE_MAX_OFFSET_HOURS, SIM_DEFAULTS, targetAt, wasWiped, waterValue, type Decision, type DryingClock, type RainMemory, type Reading, type Settings, type Target } from './controller.ts'
 import { startEngine, type Engine } from './engine.ts'
+import { ensureHelper, helperExe, helperProblem } from './helper.ts'
 import { FlightLog } from './flightlog.ts'
 import { createKeeper } from './keeper.ts'
 import { buildWords, foundWords, searchingWords, simStatus, strangeLooks, UNSUPPORTED_AFTER, unsupportedWords, writeSimBuild } from './simbuild.ts'
 import { communityFolder } from './simfolder.ts'
+import { keepSprayFix, simIsRunning, simTemplates, SPRAY_PACKAGE, sprayFixNeeded } from './sprayfix.ts'
 import { connectSim, type SimLink } from './simlink.ts'
+import { checkFor, startupChecks, startupEntries, startupStatus } from './startup.ts'
 import { newStatus, serveStatus, STATUS_PORT } from './status.ts'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -50,7 +53,7 @@ const value = (name: string): string | undefined => {
   const i = args.indexOf(name)
   return i >= 0 ? args[i + 1] : undefined
 }
-let settings: { simbrief?: string; uploadUrl?: string; reportsRepo?: string; dryingClock?: string } = {}
+let settings: { simbrief?: string; uploadUrl?: string; reportsRepo?: string; dryingClock?: string; sprayFix?: boolean } = {}
 try {
   settings = JSON.parse(fs.readFileSync(path.join(root, 'settings.json'), 'utf8').replace(/^﻿/, ''))
 } catch {
@@ -60,7 +63,7 @@ const service = args.includes('--service')
 const runSeconds = Number(value('--seconds') ?? Infinity)
 const showValue = value('--show') === undefined ? undefined : Number(value('--show'))
 /**
- * What the pilot has chosen (see choices.ts): what the ground is set for (the real time unless chosen otherwise), the clock
+ * What the pilot has chosen (see choices.ts): what the ground is set for (the sim's date unless chosen otherwise), the clock
  * it dries by (sim time unless chosen otherwise), how big puddles look, how fast it dries, on or off, and a held look. The
  * first four come from settings.json (or --ground and --clock) and are kept there; the tablet changes them while the mod runs.
  */
@@ -144,6 +147,71 @@ function noteSim(engine: Engine): void {
   }
 }
 
+/**
+ * The engine spray fix (see sprayfix.ts), from the effect file of the sim that is running. A missing package is made at once
+ * (it shows from the next sim start); one that is there is only changed once the sim has closed (finishSpray).
+ */
+let sprayProgram: string | null = null
+const existing = (file: string): string | null => (fs.existsSync(file) ? file : null)
+function planSpray(engine: Engine): void {
+  const program = engine.sim?.build.path
+  if (!program || sprayProgram !== null) return
+  sprayProgram = program
+  try {
+    if (settings.sprayFix !== false && !fs.existsSync(path.join(community, SPRAY_PACKAGE))) {
+      note(keepSprayFix(community, existing(simTemplates(path.dirname(program))), true, status.version).words)
+    }
+  } catch (e) {
+    note(`Engine spray fix not made: ${(e as Error).message}`)
+  }
+}
+async function finishSpray(): Promise<void> {
+  if (!sprayProgram) return
+  try {
+    const file = existing(simTemplates(path.dirname(sprayProgram)))
+    const on = settings.sprayFix !== false
+    if (!sprayFixNeeded(community, file, on)) return
+    // the sim takes a few seconds to close after it says so
+    for (let i = 0; i < 30 && simIsRunning(); i++) await sleep(2000)
+    if (simIsRunning()) {
+      note('Engine spray fix: the sim is still running, so it is brought up to date another time.')
+      return
+    }
+    note(keepSprayFix(community, file, on, status.version).words)
+  } catch (e) {
+    note(`Engine spray fix not brought up to date: ${(e as Error).message}`)
+  }
+}
+
+/**
+ * Whether the sim will start Evaporate by itself next time (see startup.ts). Looked at when the mod starts, every minute and
+ * when it stops, so the log shows when another program took Evaporate off the list. It is said once for every change.
+ */
+let startupSeen = ''
+function noteStartup(): void {
+  try {
+    const check = checkFor(startupChecks(root), status.sim?.edition ?? null)
+    const now = startupStatus(check)
+    const wasFine = check !== null && startupSeen === `${check.copy}|fine|`
+    // the sim has just started Evaporate from this very list, so it could read it: only a list that breaks later counts
+    if (check?.state === 'damaged list' && service && !args.includes('--by-hand') && startupSeen === '') return
+    status.startup = now
+    const key = check === null ? '' : `${check.copy}|${check.state}|${check.folder ?? ''}`
+    if (key === startupSeen || check === null || now === null) return
+    startupSeen = key
+    if (now.ok) note(`On the startup list of ${check.copy}.`)
+    else {
+      if (wasFine) note('The sim\'s startup list was changed while Evaporate was running.')
+      if (check.folder) note(`The startup list names this folder: ${check.folder}`)
+      say(now.words)
+    }
+  } catch (e) {
+    // only a help for the player: it must never stop the mod
+    if (startupSeen !== 'failed') note(`Could not look at the sim's startup list: ${(e as Error).message}`)
+    startupSeen = 'failed'
+  }
+}
+
 // Only the copy the sim itself starts (--service) sends anything: a test or a run by hand never publishes.
 
 /** The flight just flown goes to your reports folder, cleaned of personal details. */
@@ -164,7 +232,8 @@ async function sendBug(what: string): Promise<void> {
     options: choices,
     airport: bugContext.airport,
     atMs: bugContext.atMs,
-    surface: bugContext.surface
+    surface: bugContext.surface,
+    startup: startupEntries(startupChecks(root))
   })
   const done = await share(settings.reportsRepo, [file], `Bug: ${what.split('\n')[0]!.slice(0, 60)}`, clean)
   say(`Bug file ${path.basename(file.to)}: ${done.words}`)
@@ -343,7 +412,8 @@ async function main(): Promise<void> {
         options: choices,
         airport: bugContext.airport,
         atMs: bugContext.atMs,
-        surface: bugContext.surface
+        surface: bugContext.surface,
+        startup: startupEntries(startupChecks(root))
       })
       if (done.ok && done.file) say(`Saved bug file ${done.file}.`)
       return done
@@ -359,12 +429,22 @@ async function main(): Promise<void> {
       }
     },
     // a bug file then shows whether the tablet app could reach the mod
-    seen: (agent) => note(`The status was asked for the first time (normally by the tablet app), by: ${agent || 'a program that gives no name'}`)
+    seen: (agent, tablet) =>
+      note(
+        tablet
+          ? `The tablet app reached Evaporate for the first time, by: ${agent}`
+          : `Something other than the tablet app (normally a web browser) asked for the status for the first time, by: ${agent || 'a program that gives no name'}`
+      ),
+    missed: (count) => note(count ? `The tablet app says its last ${count} questions got no answer.` : 'The tablet app gets its answers again.')
   })
   if (!closeStatus) {
     say('Evaporate is already running, so this copy stops.')
+    noteStartup()
     return
   }
+  noteStartup()
+  const startupTimer = setInterval(noteStartup, 60_000)
+  startupTimer.unref()
   let stop = false
   let why = ''
   const end = (reason: string): void => {
@@ -385,8 +465,35 @@ async function main(): Promise<void> {
     note('Connected to SimConnect; looking for the sim\'s ground settings...')
     status.state = 'connecting to the sim'
     status.reason = 'Connected to the sim; looking for its ground settings.'
-    engine = await patiently(startEngine, 'Waiting to reach the sim\'s settings', () => stop)
+    // the helper program: built again when an antivirus program removed it, and the tablet says in words when it is missing or
+    // cannot start (GitHub issue 9), instead of only "Connecting"
+    let helperChecked = false
+    let helperMissing: string | null = null
+    let helperTold = ''
+    const startHelper = async (): Promise<Engine> => {
+      if (!helperChecked) {
+        helperChecked = true
+        const h = ensureHelper(root)
+        if (h.ok && h.rebuilt) say('Evaporate\'s helper program (groundctl.exe) was missing, so I built it again. If this happens again, an antivirus program is probably removing it: let your antivirus allow the Evaporate folder.')
+        if (!h.ok) helperMissing = h.words
+      }
+      try {
+        return await startEngine()
+      } catch (e) {
+        const exe = helperExe(root)
+        const words = helperMissing !== null && !fs.existsSync(exe) ? helperMissing : helperProblem(exe, (e as Error).message)
+        if (words) {
+          status.reason = words
+          if (words !== helperTold) say(words)
+          helperTold = words
+        }
+        throw e
+      }
+    }
+    engine = await patiently(startHelper, 'Waiting to reach the sim\'s settings', () => stop)
     noteSim(engine)
+    planSpray(engine)
+    noteStartup()
     status.state = 'waiting for a flight'
     status.reason = WAITING_FOR_FLIGHT
     // how many looks in a row found the sim's program to be one the mod does not know
@@ -422,6 +529,8 @@ async function main(): Promise<void> {
     await run(sim, engine, flight, () => stop)
   } finally {
     status.state = 'stopped'
+    clearInterval(startupTimer)
+    noteStartup()
     await engine?.close()
     sim?.close()
     if (flight) {
@@ -436,6 +545,7 @@ async function main(): Promise<void> {
     } catch (e) {
       say(`Flight log not saved to the reports folder: ${(e as Error).message}`)
     }
+    await finishSpray()
   }
 }
 
@@ -637,7 +747,7 @@ async function run(sim: SimLink, engine: Engine, flight: FlightLog, stopped: () 
         rain = NO_RAIN
       }
     }
-    // the moment the ground is worked out for: the real time (the default) or the date and time the sim shows
+    // the moment the ground is worked out for: the date and time the sim shows (the default) or the real time
     let moment = groundMoment(choices.groundFor, choices.drying, clock, r.simMs, Date.now())
     // a change of what it is set for (the pilot's switch, or a sim date with no weather to follow) sets the ground again at once
     if (moment.mode !== lastMode) {

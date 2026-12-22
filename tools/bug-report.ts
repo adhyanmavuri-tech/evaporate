@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { communityFolder } from '../src/control/simfolder.ts'
+import { startupChecks, startupEntries } from '../src/control/startup.ts'
 import { gatherBug, scrubber, share, simLines } from '../src/reports.ts'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -20,7 +21,7 @@ try {
   // no settings file
 }
 const clean = scrubber({ names: settings.simbrief ? [settings.simbrief] : [] })
-const file = gatherBug(root, community, what)
+const file = gatherBug(root, community, what, new Date(), { startup: startupEntries(startupChecks(root)) })
 if (settings.reportsRepo) {
   const done = await share(settings.reportsRepo, [file], `Bug: ${what.slice(0, 60)}`, clean)
   console.log(`${path.join(settings.reportsRepo, file.to)}\n${done.words}`)
